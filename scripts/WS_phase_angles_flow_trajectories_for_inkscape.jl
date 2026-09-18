@@ -49,7 +49,7 @@ function simulate_wrapper(exp_name_date, task_id, initial_fail;
     steady_state_dict  = CSV.File(df_config[task_id,:filepath_steady_state])
     x_static = steady_state_dict[:SteadyState]
 
-    ## Tweak power injections
+    ## Tweak power injections (see `node_label_map`)
     if tweak_power_injections == true
         # Adapt v5
         P_v5 = get_prop(network, 5, :P)
@@ -105,8 +105,8 @@ end
 exp_name_date_full = "WS_k=4_exp04_vary_I_only_lines_and_nodes_PIK_HPC_K_=3,N_G=32_20250321_171511.976"
 
 initial_fail = 15
-task_id_full_n = 7584
-task_id_full_w = 7755
+task_id_full_n = 7584 # f_b = 0.03
+task_id_full_w = 7755 # f_b = 0.15
 
 df_config = DataFrame(CSV.File(joinpath(RESULTS_DIR, exp_name_date_full, "config.csv")));
 
@@ -178,6 +178,7 @@ end
 function node_theta_figure(sol_narrow::SolutionContainer, sol_wide::SolutionContainer, nodeid::Int;
         xlim = (-0.1, 20.0),
         ylim = (-1.0, 2.0),
+        figure_padding = (3.8, 8, 8, 8),
         save_fig = true)
 
     # map node ids to labels 1-4
@@ -189,7 +190,8 @@ function node_theta_figure(sol_narrow::SolutionContainer, sol_wide::SolutionCont
     height_pt = mm_to_pt(41.5*0.9)
 
 
-    fig = Figure(resolution = (width_pt, height_pt), fontsize=fontsize, figure_padding = 8, backgroundcolor = backgroundcolor)
+    # fig = Figure(resolution = (width_pt, height_pt), fontsize=fontsize, figure_padding = 8, backgroundcolor = backgroundcolor)
+    fig = Figure(resolution = (width_pt, height_pt), fontsize=fontsize, figure_padding = figure_padding , backgroundcolor = backgroundcolor)
     ax  = Axis(fig[1,1]; xlabel="Time (s)", ylabel="Phase θ (rad)", backgroundcolor = backgroundcolor)
 
 
@@ -275,7 +277,7 @@ end
 y_axis_length = 1.0
 x_lowlim4 = 0.7; x_lowlim5 = 0.4; x_lowlim6 = 0.0; x_lowlim82 = 0.3;
 fig4  = node_theta_figure(sol1, sol4, 4;  xlim=(0.1,x_max), ylim=(x_lowlim4, x_lowlim4 + y_axis_length))
-fig5  = node_theta_figure(sol1, sol4, 5;  xlim=(0.1,x_max), ylim=(x_lowlim5, x_lowlim5 + y_axis_length))
+fig5  = node_theta_figure(sol1, sol4, 5;  xlim=(0.1,x_max), ylim=(x_lowlim5, x_lowlim5 + y_axis_length), figure_padding=8)
 fig6  = node_theta_figure(sol1, sol4, 6;  xlim=(0.1,x_max), ylim=(x_lowlim6, x_lowlim6 + y_axis_length))
 fig82 = node_theta_figure(sol1, sol4, 82; xlim=(0.1,x_max), ylim=(x_lowlim82, x_lowlim82 + y_axis_length))
 
