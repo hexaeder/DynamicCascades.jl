@@ -3,7 +3,12 @@ utilities for running the same experiments on different machines.
 """
 
 @assert VERSION == v"1.11.0"
-const ON_YOGA = occursin("L7440", gethostname())
+# The devcontainer runs on L7440 and bind-mounts this repo at its host path, so
+# the L7440 branch below is correct inside it; only gethostname() differs, it
+# returns the container id. REMOTE_CONTAINERS is set by the Dev Containers
+# extension. Without this the chain falls through and PKG_DIR / RESULTS_DIR
+# are never assigned.
+const ON_YOGA = occursin("L7440", gethostname()) || get(ENV, "REMOTE_CONTAINERS", "") == "true"
 const ON_PIK_HPC = occursin("cs", gethostname())
 # const ON_PIK_HPC = occursin("login", gethostname())
 const ON_POOL = occursin("pool", gethostname())
