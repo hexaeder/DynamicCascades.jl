@@ -35,6 +35,8 @@ reproduced. No script simulates; they read the experiments below.
 | Comment | Paper | Script (`figures/`) | Experiments |
 | --- | --- | --- | --- |
 | R1.5 | Suppl. Note S8: Tables S3, S4, Figs. 20, 21 | `R1.5_cascade_size_and_duration.jl` | WS exp14, RTS_exp07, published WS exp04, RTS exp04 |
+| R2.2 | main Fig. 2; Suppl. Figs. 10, 11 | `R2.2_f_b_scans.jl` | published WS exp04, RTS exp04 |
+| R2.2 | Suppl. Note S11: Table S6, Fig. 25 | `R2.2_frequency_scale.jl` | WS exp15, exp22, RTS_exp08, published WS exp04, RTS exp04 |
 
 `figures/common.jl` holds the common part (fonts of the paper, names of the published
 experiments, loading of the cascades, check of the quoted numbers).
@@ -63,7 +65,10 @@ scalings (0.2 to 20) × 52 bounds (0.01 to 2.0 Hz).
 | Experiment | Content |
 | --- | --- |
 | `RTS_exp07` | grid of RTS exp04, every line as trigger, failed elements and times per cascade |
+| `RTS_exp08` | no failures after the trigger: peak frequency of every swing node, 17 scalings |
 | WS `exp14` | the published 32 networks, I = 7.5, 30, f_b = 0.03, 0.15 Hz, failed elements and times per cascade |
+| WS `exp15` | no failures after the trigger: peak frequency of every node, 9 inertia values |
+| WS `exp22` | f_b = 0.001 to 0.004 Hz, I = 10, 20, 30 |
 
 New networks (`exp13`, `exp18`–`exp21`) use seeds from 1001; a seed is skipped if no steady
 
