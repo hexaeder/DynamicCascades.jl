@@ -117,6 +117,7 @@ import_system(sym::Symbol; kwargs...) = import_system(Val(sym); kwargs...)
 
 include("import_rtsgmlc.jl")
 include("import_general_networks.jl")
+include("import_ieee118.jl")
 
 include("ND_model.jl")
 include("visualization.jl")

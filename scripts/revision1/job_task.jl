@@ -46,10 +46,10 @@ Returns the path of the result file.
 function run_task(exp_name_date, task_id; overwrite=true)
     if startswith(exp_name_date, "WS")
         run_task_WS(exp_name_date, task_id; overwrite)
-    elseif startswith(exp_name_date, "RTS")
+    elseif single_system_experiment(exp_name_date) # RTS-GMLC or IEEE 118
         run_task_RTS(exp_name_date, task_id; overwrite)
     else
-        error("Experiment name has to start with `WS` or `RTS`: $exp_name_date")
+        error("Experiment name has to start with `WS`, `RTS` or `IEEE118`: $exp_name_date")
     end
 end
 
@@ -118,8 +118,11 @@ function run_task_RTS(exp_name_date, task_id; overwrite=true)
     # read in network (includes parameters) from df_config
     network = RTS_import_system_wrapper(df_config, task_id)
 
-    # read in steady state. The steady state is the same for all simulations
-    x_static = DataFrame(CSV.File(joinpath(DATA_DIR, "RTS-GMLC", "steady_state_RTS-GMLC_20250604.csv"))).SteadyState
+    #= read in steady state. The steady state is the same for all simulations. IEEE 118
+    experiments store it in their folder (see `preprocess_RTS`). =#
+    steady_state_file = joinpath(exp_data_dir, "steady_state.csv")
+    isfile(steady_state_file) || (steady_state_file = joinpath(DATA_DIR, "RTS-GMLC", "steady_state_RTS-GMLC_20250604.csv"))
+    x_static = DataFrame(CSV.File(steady_state_file)).SteadyState
 
     df_result = simulate_task(network, x_static, exp_params_dict, trip_lines, trip_nodes, freq_bound,
                     trigger_file_RTS(exp_data_dir))
