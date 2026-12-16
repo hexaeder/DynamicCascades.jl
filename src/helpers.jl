@@ -33,10 +33,11 @@ function get_network_args(df::DataFrame, task_id::Int)
     return N,k,β,graph_seed,μ,σ,distr_seed,K,α,M,γ,τ,freq_bound,trip_lines,trip_nodes,init_pert,ensemble_element
 end
 
-function import_system_wrapper(df::DataFrame, task_id::Int)
+# `graph`: use this graph instead of generating one from `graph_seed` (see `import_system(:wattsstrogatz)`)
+function import_system_wrapper(df::DataFrame, task_id::Int; graph=nothing)
     N,k,β,graph_seed,μ,σ,distr_seed,K,α,M,γ,τ,_,_,_,_,_ = get_network_args(df, task_id)
     return import_system(:wattsstrogatz; N=N, k=k, β=β, graph_seed=graph_seed,
-        μ=μ, σ=σ, distr_seed=distr_seed, K=K, α=α, M=M, γ=γ, τ=τ)
+        μ=μ, σ=σ, distr_seed=distr_seed, K=K, α=α, M=M, γ=γ, τ=τ, graph=graph)
 end
 
 #= #NOTE see `get_network_args`: Rather do `get_network_args` without units and use another function like get_network_args_with units
@@ -52,7 +53,9 @@ end
 
 function string_network_args(df::DataFrame, task_id::Int)
     N,k,β,graph_seed,μ,σ,distr_seed,K,α,M,γ,τ,freq_bound,trip_lines,trip_nodes,init_pert,ensemble_element = get_network_args_stripped(df, task_id)
-    return "trip_lines=$trip_lines,trip_nodes=$trip_nodes,freq_bound=$freq_bound,N=$N,k=$k,β=$β,graph_seed=$graph_seed,μ=$μ,σ=$σ,distr_seed=$distr_seed,K=$K,α=$α,M=$M,γ=$γ,τ=$τ,init_pert=$init_pert,ensemble_element=$ensemble_element"
+    # experiments with the parameter `s_mean` (see `preprocess_WS`) have it at the end of the name
+    s_mean = "s_mean" in names(df) ? ",s_mean=$(df[task_id,:s_mean])" : ""
+    return "trip_lines=$trip_lines,trip_nodes=$trip_nodes,freq_bound=$freq_bound,N=$N,k=$k,β=$β,graph_seed=$graph_seed,μ=$μ,σ=$σ,distr_seed=$distr_seed,K=$K,α=$α,M=$M,γ=$γ,τ=$τ,init_pert=$init_pert,ensemble_element=$ensemble_element$s_mean"
 end
 
 function string_metagraph_args(df::DataFrame, task_id::Int)
@@ -76,10 +79,24 @@ function RTS_get_network_args(df::DataFrame, task_id::Int)
     return M,γ,τ,freq_bound,trip_lines,trip_nodes,init_pert,ensemble_element
 end
 
+#= Experiments with one fixed test system: the RTS-GMLC (name starts with `RTS`) or the IEEE
+118-bus case (name starts with `IEEE118`). They share the functions `RTS_...`. =#
+single_system_experiment(exp_name_date) = startswith(exp_name_date, "RTS") || startswith(exp_name_date, "IEEE118")
+export single_system_experiment
+
+#= Test system of an experiment: column `system` of `config.csv` (`ieee118`, see
+`preprocess_RTS`); experiments without this column use the RTS-GMLC. =#
 function RTS_import_system_wrapper(df::DataFrame, task_id::Int)
     M,γ,τ,freq_bound,trip_lines,trip_nodes,init_pert,ensemble_element = RTS_get_network_args(df, task_id)
     M = ustrip(u"s^2", M)
-    return import_system(:rtsgmlc; damping=γ, scale_inertia = M, tconst = τ)
+    system = "system" in names(df) ? string(df[task_id, :system]) : "rtsgmlc"
+    if system == "rtsgmlc"
+        return import_system(:rtsgmlc; damping=γ, scale_inertia = M, tconst = τ)
+    elseif system == "ieee118"
+        return import_system(:ieee118; damping=γ, scale_inertia = M, tconst = τ)
+    else
+        error("Unknown test system `$system` in config.csv")
+    end
 end
 
 # Removing units.
@@ -106,7 +123,7 @@ end
 ### pre- and postprocessing functions for WS- and RTS-job array framework
 ###
 using Dates
-export preprocess_WS, postprocess_jarray_data
+export preprocess_WS, preprocess_RTS, postprocess_jarray_data
 
 #= TODO 
  - This is slower with new ND. Not thoroughly tested why this is the case. Set `res_tol=1e-6` for small performance increase.
@@ -116,12 +133,57 @@ export preprocess_WS, postprocess_jarray_data
 Preprocesses the WS job array experiment.
 Writes the parameters to a file and generates the hyperparameter ensemble.
 It also generates the networks and steady states for each hyperparameter ensemble element.
+Returns the name of the experiment folder (`exp_name_date`).
+
+Keyword arguments (stored in `exp.params`, except `results_dir` and `task_filter`;
+`solver`, `sparse_jac`, `solverargs`, `trigger_set`, `output` and `s_mean_vals` are used by
+`scripts/revision1/job_task.jl`):
+  - `results_dir = RESULTS_DIR`: folder in which the experiment is created.
+  - `solver`, `sparse_jac`, `solverargs`: ODE solver, use of the sparse Jacobian (see
+    `jacobian_prototype`) and keyword arguments of `solve`.
+  - `seed_offset = 0`: the first `graph_seed` and `distr_seed` that is tried is
+    `seed_offset + 1`. Use it to generate networks that are independent of an earlier
+    ensemble.
+  - `networks_from = nothing`: take the networks of an existing experiment instead of
+    generating new ones, e.g. `networks_from = (; exp_name_date = "WS_k=4_exp04_...")`.
+    Network `i` of the new experiment is ensemble element `i` of the existing one (same
+    `N`, `k` and `β`). Graph, steady state and power injections are copied into the new
+    experiment folder. If the existing experiment does not store the power injections,
+    they are read from `networks_from.injections_dir`, one file `distr_seed=<seed>.csv`
+    with the columns `Pmech` and `Pload` per network. For every network it is checked
+    that the steady state fits the power injections (residual below `1e-7`, written to
+    `network_check.csv`).
+  - `trigger_set = :single_lines`, `n_pairs = 100`: triggers of the cascades, see
+    `write_trigger_file`. The pairs of a network are drawn with its `graph_seed` as seed.
+  - `output = :failures`: what is saved per trigger, `:failures` or `:peak_frequency`.
+  - `s_mean_vals = nothing`: values of the mean overlap `s_mean` of grid-following
+    generation and load, for the node model `SwingDynLoadModel_fail_GFL_generation`.
+    `s_mean` is then a parameter of the tasks like the inertia (column `s_mean` in
+    `config.csv`). For every network one number per node is drawn from an exponential
+    distribution with mean 1 and stored (see `write_overlap_file`; the seed is the
+    `distr_seed` of the network). A task uses `s = s_mean * (stored number)` at every node,
+    so all tasks of a network use the same draw.
+  - `task_filter = nothing`: a function of a row of `config.csv`. Only the tasks for which
+    it returns `true` are kept, for experiments that are not a full grid of all parameter
+    values, e.g. `task_filter = row -> row.inertia_values == 30.0 || row.freq_bounds in (0.03, 0.15)`.
+    The same tasks are kept for every network.
 """
 function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_name, long_name,
     save_network_data, solver_name, steadystate_choice, N_ensemble_size, k_vals, β_vals, N_nodes, 
     inertia_values, K_vals, γ_vals, relate_inertia_and_damping, γ_eq_sq_I, γ_eq_I, τ_vals, σ_vals, μ_vals,
     failure_modes, gen_model, init_pert, freq_bounds, α_vals, monitored_power_flow;
-    max_trials = 1000)
+    max_trials = 1000,
+    results_dir = RESULTS_DIR,
+    solver = nothing, # ODE solver, stored in `exp.params` as `:solver` (as in `RTS_preprocessing.jl`)
+    sparse_jac = false, # stored in `exp.params`: use the sparse Jacobian (see `jacobian_prototype`)
+    solverargs = (; reltol=1e-8, abstol=1e-6),
+    seed_offset = 0,
+    networks_from = nothing,
+    trigger_set = :single_lines,
+    n_pairs = 100,
+    output = :failures,
+    s_mean_vals = nothing,
+    task_filter = nothing)
 
     # Create result directory
     t=now()
@@ -129,8 +191,8 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
     # exp_name_date = string(exp_name, datetime)
     exp_name_date = complement_to_existing_exp ? existing_exp_name : string(exp_name, datetime)
 
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
-    ispath(exp_data_dir) || mkdir(exp_data_dir)
+    exp_data_dir = joinpath(results_dir, exp_name_date)
+    ispath(exp_data_dir) || mkpath(exp_data_dir)
 
     # Create folder for output + error of cluster runs
     output_path = joinpath(exp_data_dir, "output")
@@ -149,6 +211,15 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
         :gen_model => gen_model,
         :init_pert => init_pert, :freq_bounds => freq_bounds, :α => α_vals, :monitored_power_flow => monitored_power_flow,
         )
+    isnothing(solver) || (exp_params_dict[:solver] = solver)
+    exp_params_dict[:sparse_jac] = sparse_jac
+    exp_params_dict[:solverargs] = solverargs
+    exp_params_dict[:seed_offset] = seed_offset
+    isnothing(networks_from) || (exp_params_dict[:networks_from] = networks_from)
+    exp_params_dict[:trigger_set] = trigger_set
+    exp_params_dict[:n_pairs] = n_pairs
+    exp_params_dict[:output] = output
+    isnothing(s_mean_vals) || (exp_params_dict[:s_mean_vals] = s_mean_vals)
 
     CSV.write(joinpath(exp_data_dir, "exp_params.csv"), exp_params_dict, writeheader=true, header=["parameter", "value"])
     Serialization.serialize(joinpath(exp_data_dir, "exp.params"), exp_params_dict)
@@ -159,8 +230,11 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
     e.g. when half of all jobs are finished, for each ensemble half of the grids
     shall be simulated. Parameters included are parameters that are potentially changed
     in an (future) experiment.=#
+    # `s_mean` is a parameter only if `s_mean_vals` is given
+    s_mean_axis = isnothing(s_mean_vals) ? () : (s_mean_vals,)
+    s_mean_column = isnothing(s_mean_vals) ? Symbol[] : [:s_mean]
     hyperparam = collect(Iterators.product(inertia_values, γ_vals, τ_vals, K_vals, α_vals,
-        freq_bounds, failure_modes, init_pert, β_vals, k_vals, N_nodes, σ_vals, μ_vals))[:]
+        freq_bounds, failure_modes, init_pert, s_mean_axis..., β_vals, k_vals, N_nodes, σ_vals, μ_vals))[:]
 
     # Repeat hyperparam N_ensemble_size times
     hyperparam_ensemble = repeat(hyperparam, N_ensemble_size)
@@ -168,7 +242,7 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
 
     # create dataframe (hpe stands for hyperparam_ensemble)
     df_hpe = DataFrame(map(idx -> getindex.(hyperparam_ensemble, idx), eachindex(first(hyperparam_ensemble))),
-        [:inertia_values, :γ, :τ, :K, :α, :freq_bounds, :failure_modes, :init_pert, :β, :k, :N_nodes,  :σ, :μ])
+        [:inertia_values, :γ, :τ, :K, :α, :freq_bounds, :failure_modes, :init_pert, s_mean_column..., :β, :k, :N_nodes,  :σ, :μ])
 
     # add "ArrayTaskID" as first column of df
     df_hpe = hcat(DataFrame(ArrayTaskID = 1:length(hyperparam_ensemble)), df_hpe)
@@ -217,8 +291,12 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
     
     # GENERATION OF NETWORKS #######################################################
     number_of_task_ids_between_graphs = length(inertia_values)*length(γ_vals)*length(τ_vals)*length(α_vals)*length(freq_bounds)*length(failure_modes)*length(init_pert)
+    isnothing(s_mean_vals) || (number_of_task_ids_between_graphs *= length(s_mean_vals))
     x_static = Float64[]
-    graph_seed = 0; distr_seed = 0
+    graph_seed = seed_offset; distr_seed = seed_offset
+    # networks that are taken from an existing experiment (`networks_from`)
+    df_source = isnothing(networks_from) ? nothing : DataFrame(CSV.File(joinpath(exp_dir(networks_from.exp_name_date), "config.csv")))
+    df_network_check = DataFrame(β=Float64[], k=Int[], N_nodes=Int[], ensemble_element=Int[], graph_seed=Int[], distr_seed=Int[], residual=Float64[])
     # Loop over each ArrayTaskID:
     for task_id in df_hpe.ArrayTaskID
         # Create directories for results (preventing that different jobs try to create a directory at the same time)
@@ -235,6 +313,43 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
         ensemble, generate a new network. The order of parameters in `hyperparam` is
         relevant for this.=#
         if ((task_id-1) % number_of_task_ids_between_graphs) == 0
+            #= Networks from an existing experiment: copy graph, steady state and power
+            injections into this experiment and check them. No network is generated. =#
+            if !isnothing(networks_from)
+                source = source_network(networks_from, df_source, N, k, β, ensemble_element)
+                df_hpe[task_id:end, :graph_seed] .= source.graph_seed; df_hpe[task_id:end, :distr_seed] .= source.distr_seed
+                graph_params = "graph_seed=$(source.graph_seed),distr_seed=$(source.distr_seed),k=$k,β=$β,ensemble_element=$ensemble_element"
+                println("Take network from $(networks_from.exp_name_date): ArrayTaskID=$task_id, $graph_params")
+                filepath_SS = joinpath(mkpath(joinpath(graph_combinations_path, "steady_states_graphs")), string(graph_params,".csv"))
+                filepath_g = joinpath(mkpath(joinpath(graph_combinations_path, "graphs")), string(graph_params,"_graph"))
+                filepath_PI = joinpath(mkpath(joinpath(graph_combinations_path, "power_injections")), string(graph_params,".csv"))
+                cp(source.steady_state, filepath_SS; force=true)
+                cp(source.graph, filepath_g; force=true)
+                cp(source.injections, filepath_PI; force=true)
+                df_hpe[task_id:end,:filepath_steady_state] .= filepath_SS
+                df_hpe[task_id:end,:filepath_graph] .= filepath_g
+                df_hpe[task_id:end,:filepath_power_injections] .= filepath_PI
+
+                #= Check that the steady state fits the power injections, with the tolerance used
+                for a generated network (see below; as there, the network is built with
+                M = γ = τ = 1). Initially overloaded lines are not checked here: `simulate`
+                stops with an error if there is one. =#
+                N,k,β,_,μ,σ,_,K,_,_,_,_,_,_,_,_,_ = get_network_args(df_hpe, task_id)
+                network = import_system(:wattsstrogatz; N=N, k=k, β=β, graph_seed=source.graph_seed, μ=μ, σ=σ, distr_seed=source.distr_seed,
+                    K=K, α=minimum(α_vals), M=1u"s^2", γ=1u"s", τ=1u"s", graph=loadgraph(filepath_g))
+                power_injections = CSV.File(filepath_PI)
+                set_prop!(network, 1:nv(network), :Pmech, Vector{Float64}(power_injections[:Pmech]))
+                set_prop!(network, 1:nv(network), :Pload, Vector{Float64}(power_injections[:Pload]))
+                x_static = Vector{Float64}(CSV.File(filepath_SS)[:SteadyState])
+                residual = issteadystate(nd_model_and_CB!(network), x_static)
+                residual < 1e-7 || error("Network $graph_params: the steady state does not fit the power injections, maximum(abs.(dx))=$residual")
+                push!(df_network_check, (β, k, N, ensemble_element, source.graph_seed, source.distr_seed, residual))
+
+                trigger_set == :single_lines || write_trigger_file(trigger_file_WS(exp_data_dir, df_hpe, task_id), network.graph, trigger_set; n_pairs=n_pairs, seed=source.graph_seed)
+                isnothing(s_mean_vals) || write_overlap_file(overlap_file_WS(exp_data_dir, df_hpe, task_id), nv(network); seed=source.distr_seed)
+                continue
+            end
+
             #= Find last idx with these parameters (N,k,β,graph_seed_,μ,σ,distr_seed_,K)
             with `idx < task_id`. This is in order to make sure that we use
             the same `graph_seed` and `distr_seed` for different experiments where other
@@ -259,7 +374,7 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
                 if typeof(idx) != Nothing && (task_id - idx) > 1
                     graph_seed = df_hpe[idx, :graph_seed]; distr_seed = df_hpe[idx, :distr_seed]
                 else
-                    graph_seed = 0; distr_seed = 0
+                    graph_seed = seed_offset; distr_seed = seed_offset
                 end
             end
 
@@ -341,6 +456,12 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
                         CSV.write(filepath_PI, Dict(:Pmech => Pmech, :Pload => Pload))
                     end
 
+                    # triggers of the cascades (pairs of lines)
+                    trigger_set == :single_lines || write_trigger_file(trigger_file_WS(exp_data_dir, df_hpe, task_id), network.graph, trigger_set; n_pairs=n_pairs, seed=graph_seed)
+
+                    # overlap of grid-following generation and load
+                    isnothing(s_mean_vals) || write_overlap_file(overlap_file_WS(exp_data_dir, df_hpe, task_id), nv(network); seed=distr_seed)
+
                 # If a there is at least one parameter configuration for which no steady state exists:
                 catch
                     trial_counter += 1
@@ -361,7 +482,232 @@ function preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_
         end
     end
 
+    isnothing(networks_from) || CSV.write(joinpath(exp_data_dir, "network_check.csv"), df_network_check)
+
+    # keep only the tasks selected by `task_filter` and number them again
+    if !isnothing(task_filter)
+        df_hpe = df_hpe[[task_filter(row) for row in eachrow(df_hpe)], :]
+        df_hpe.ArrayTaskID = collect(1:nrow(df_hpe))
+        @assert nrow(df_hpe) % N_ensemble_size == 0 && df_hpe.ensemble_element == repeat(1:N_ensemble_size, inner=nrow(df_hpe) ÷ N_ensemble_size)
+    end
     CSV.write(joinpath(exp_data_dir, "config.csv"), df_hpe)
+    return exp_name_date
+end
+
+#= Network `ensemble_element` (with `N`, `k` and `β`) of the experiment
+`networks_from.exp_name_date`, whose `config.csv` is `df_source`: the seeds and the files
+of graph, steady state and power injections (see `networks_from` in `preprocess_WS`). =#
+function source_network(networks_from, df_source, N, k, β, ensemble_element)
+    row = findfirst(i -> df_source[i,:N_nodes] == N && df_source[i,:k] == k && df_source[i,:β] == β && df_source[i,:ensemble_element] == ensemble_element, 1:nrow(df_source))
+    isnothing(row) && error("$(networks_from.exp_name_date) has no network with N=$N, k=$k, β=$β, ensemble_element=$ensemble_element.")
+    graph_seed = df_source[row, :graph_seed]; distr_seed = df_source[row, :distr_seed]
+    file(column) = network_file(networks_from.exp_name_date, df_source[row, column])
+    injections = "filepath_power_injections" in names(df_source) ? file(:filepath_power_injections) :
+        joinpath(networks_from.injections_dir, "distr_seed=$distr_seed.csv")
+    return (; graph_seed, distr_seed, graph=file(:filepath_graph), steady_state=file(:filepath_steady_state), injections)
+end
+
+"""
+    network_file(exp_name_date, path)
+
+`config.csv` stores the absolute paths of the graph, steady state and power injection
+files on the machine on which the experiment was created. Returns `path` if this file
+exists, otherwise the same file in the folder of the experiment on this machine
+(`exp_dir(exp_name_date)`).
+"""
+function network_file(exp_name_date, path)
+    isfile(path) && return path
+    parts = split(path, string(exp_name_date, "/"))
+    length(parts) == 2 || return path # not a path inside the experiment folder, e.g. the placeholder `<filepath>`
+    return joinpath(exp_dir(exp_name_date), parts[2])
+end
+export network_file
+
+"""
+    preprocess_RTS(; name, long_name, inertia_values, freq_bounds, solver, sparse_jac=false, kwargs...)
+
+Creates an experiment with the RTS-GMLC test case: writes the parameters (`exp.params`,
+`exp_params.csv`), the list of tasks (`config.csv`, one task per combination of
+`inertia_values`, `freq_bounds` and `failure_modes`) and the result folders. Does the same
+as the script `scripts/RTS/RTS_preprocessing.jl`, as a function. Returns the name of the
+experiment folder (`exp_name_date`).
+
+Further keyword arguments: `results_dir`, `solverargs`, `trigger_set`, `n_pairs` and
+`output` as in `preprocess_WS` (the pairs are drawn with `pair_seed` as seed),
+`failure_modes`, `gen_model`, `γ_vals`, `τ_vals`.
+
+`system`: `:rtsgmlc` (default) or the IEEE 118-bus case `:ieee118` (see `import_system(:ieee118)`).
+For the IEEE 118 case the name has to start with `IEEE118`, the test system is written to the
+column `system` of `config.csv`, and the steady state (the same for all tasks) is computed
+here and written to `steady_state.csv` in the experiment folder. RTS-GMLC experiments are
+created as before (no column `system`; the steady state is read from `data/RTS-GMLC/`).
+"""
+function preprocess_RTS(; name, long_name, inertia_values, freq_bounds, solver, sparse_jac = false,
+    solverargs = (; reltol=1e-8, abstol=1e-6),
+    failure_modes = [[:dynamic, :dynamic]],
+    gen_model = SwingDynLoadModel,
+    γ_vals = 0.1, # damping swing equation nodes γ
+    τ_vals = 0.01, # time constant τ
+    N_ensemble_size = 1,
+    init_pert = [:line], # initial perturbation
+    monitored_power_flow = :apparent,
+    results_dir = RESULTS_DIR,
+    trigger_set = :single_lines,
+    n_pairs = 100,
+    pair_seed = 1,
+    output = :failures,
+    system = :rtsgmlc)
+
+    if system == :rtsgmlc
+        startswith(name, "RTS") || error("The name of an RTS-GMLC experiment has to start with `RTS`: $name")
+    elseif system == :ieee118
+        startswith(name, "IEEE118") || error("The name of an IEEE 118 experiment has to start with `IEEE118`: $name")
+    else
+        error("Unknown test system $system")
+    end
+
+    # Create result directory
+    exp_name_date = string(name, Dates.format(now(), "_yyyymmdd_HHMMSS.s"))
+    exp_data_dir = joinpath(results_dir, exp_name_date)
+    ispath(exp_data_dir) || mkpath(exp_data_dir)
+
+    # Writing parameters to files
+    exp_params_dict = Dict(
+        :exp_name => name, :long_name => long_name,
+        :solver => solver, :sparse_jac => sparse_jac, :solverargs => solverargs,
+        :N_ensemble_size => N_ensemble_size,
+        :inertia_values => inertia_values, :γ => γ_vals, :τ => τ_vals,
+        :failure_modes => failure_modes,
+        :gen_model => gen_model,
+        :init_pert => init_pert, :freq_bounds => freq_bounds, :monitored_power_flow => monitored_power_flow,
+        :trigger_set => trigger_set, :n_pairs => n_pairs, :pair_seed => pair_seed, :output => output,
+        )
+    system == :rtsgmlc || (exp_params_dict[:system] = system)
+    CSV.write(joinpath(exp_data_dir, "exp_params.csv"), exp_params_dict, writeheader=true, header=["parameter", "value"])
+    Serialization.serialize(joinpath(exp_data_dir, "exp.params"), exp_params_dict)
+
+    # hyperparameters, see `preprocess_WS`
+    hyperparam = collect(Iterators.product(inertia_values, freq_bounds, failure_modes,
+        γ_vals, τ_vals, init_pert))[:]
+    hyperparam_ensemble = repeat(hyperparam, N_ensemble_size)
+    df_hpe = DataFrame(map(idx -> getindex.(hyperparam_ensemble, idx), eachindex(first(hyperparam_ensemble))),
+        [:inertia_values, :freq_bounds, :failure_modes, :γ, :τ, :init_pert])
+    df_hpe = hcat(DataFrame(ArrayTaskID = 1:length(hyperparam_ensemble)), df_hpe)
+    df_hpe[!, :ensemble_element] = vcat([fill(i, length(hyperparam)) for i in 1:N_ensemble_size]...)
+    if system != :rtsgmlc
+        df_hpe[!, :system] .= string(system)
+        #= steady state, the same for all tasks (it does not depend on the inertia). The
+        tolerance of the nonlinear solver is tighter than the default, so that the residual is
+        well below `res_tol` (1e-7). =#
+        x_static = steadystate(RTS_import_system_wrapper(df_hpe, 1); zeroidx=1, solverargs=(; abstol=1e-12))
+        CSV.write(joinpath(exp_data_dir, "steady_state.csv"), DataFrame(SteadyState = x_static))
+    end
+
+    # Create directories for results
+    for task_id in df_hpe.ArrayTaskID
+        _,_,_,freq_bound,trip_lines,trip_nodes,_,_ = RTS_get_network_args_stripped(df_hpe, task_id)
+        mkpath(joinpath(exp_data_dir, "trip_lines=$trip_lines,trip_nodes=$trip_nodes", "trip_lines=$trip_lines,trip_nodes=$trip_nodes,freq_bound=$freq_bound"))
+    end
+
+    # triggers of the cascades (pairs of lines). The graph is the same for all tasks.
+    trigger_set == :single_lines || write_trigger_file(trigger_file_RTS(exp_data_dir), RTS_import_system_wrapper(df_hpe, 1).graph, trigger_set; n_pairs=n_pairs, seed=pair_seed)
+
+    CSV.write(joinpath(exp_data_dir, "config.csv"), df_hpe)
+    return exp_name_date
+end
+
+###
+### triggers of the cascades
+###
+using Random: MersenneTwister, shuffle
+export line_pairs, write_trigger_file, read_trigger_file, trigger_file_WS, trigger_file_RTS
+
+"""
+    line_pairs(graph)
+
+All pairs `(i, j)`, `i < j`, of lines of `graph`, split into adjacent pairs (the two lines
+share a node) and non-adjacent pairs. A line is identified by its position in
+`edges(graph)`, as everywhere in this package. Returns `(adjacent, non_adjacent)`.
+"""
+function line_pairs(graph)
+    es = collect(edges(graph))
+    adjacent = Tuple{Int,Int}[]; non_adjacent = Tuple{Int,Int}[]
+    for i in 1:length(es), j in i+1:length(es)
+        share_node = src(es[i]) in (src(es[j]), dst(es[j])) || dst(es[i]) in (src(es[j]), dst(es[j]))
+        push!(share_node ? adjacent : non_adjacent, (i, j))
+    end
+    return adjacent, non_adjacent
+end
+
+"""
+    write_trigger_file(filepath, graph, trigger_set; n_pairs=100, seed)
+
+Write the triggers of the cascades of a network to `filepath`. A trigger is a pair of
+lines that fail initially at the same time. One row per trigger with the columns
+`trigger` (the two line indices joined by `;`) and `adjacent` (the two lines share a node).
+
+  - `trigger_set = :random_pairs`: `n_pairs` adjacent and `n_pairs` non-adjacent pairs.
+    The list of all adjacent pairs and the list of all non-adjacent pairs (see
+    `line_pairs`) are each shuffled with `MersenneTwister(seed)` and the first `n_pairs`
+    of each list are taken (all of them if a list is shorter).
+  - `trigger_set = :all_pairs`: all pairs of lines.
+
+The triggers of an experiment are written once, when it is created, and read by every
+task of the network. `trigger_set = :single_lines` (every line once) needs no file.
+"""
+function write_trigger_file(filepath, graph, trigger_set; n_pairs=100, seed)
+    adjacent, non_adjacent = line_pairs(graph)
+    if trigger_set == :random_pairs
+        rng = MersenneTwister(seed)
+        adjacent = shuffle(rng, adjacent)[1:min(n_pairs, end)]
+        non_adjacent = shuffle(rng, non_adjacent)[1:min(n_pairs, end)]
+    elseif trigger_set != :all_pairs
+        error("`trigger_set` has to be :single_lines, :random_pairs or :all_pairs, got :$trigger_set")
+    end
+    pairs = vcat(adjacent, non_adjacent)
+    mkpath(dirname(filepath))
+    CSV.write(filepath, DataFrame(trigger = [join(p, ";") for p in pairs],
+                                  adjacent = vcat(fill(true, length(adjacent)), fill(false, length(non_adjacent)))))
+end
+
+# Triggers of a file written by `write_trigger_file`, each as a vector of line indices.
+read_trigger_file(filepath) = [parse.(Int, split(t, ";")) for t in CSV.File(filepath; types=Dict(:trigger => String)).trigger]
+
+# File with the triggers of the network of task `task_id` (WS) and of an RTS experiment.
+function trigger_file_WS(exp_data_dir, df_config, task_id)
+    _,k,β,graph_seed,_,_,distr_seed,_,_,_,_,_,_,_,_,_,ensemble_element = get_network_args_stripped(df_config, task_id)
+    return joinpath(exp_data_dir, "k=$k,β=$β", "triggers", "graph_seed=$graph_seed,distr_seed=$distr_seed,k=$k,β=$β,ensemble_element=$ensemble_element.csv")
+end
+trigger_file_RTS(exp_data_dir) = joinpath(exp_data_dir, "triggers.csv")
+
+###
+### overlap of grid-following generation and load (`SwingDynLoadModel_fail_GFL_generation`)
+###
+export write_overlap_file, overlap_file_WS
+
+"""
+    write_overlap_file(filepath, N; seed)
+
+Draw one number per node (`N` nodes) from an exponential distribution with mean 1, with
+`MersenneTwister(seed)`, and write them to `filepath` (columns `node` and `s_unit`).
+
+A task with the parameter `s_mean` uses `s = s_mean * s_unit` at every node: the overlap
+`s` of grid-following generation and load (see `SwingDynLoadModel_fail_GFL_generation`)
+is then exponentially distributed with mean `s_mean`. The file is written once per
+network, when the experiment is created, and read by every task of the network, so that
+all frequency bounds, inertia values, triggers and values of `s_mean` use the same draw.
+"""
+function write_overlap_file(filepath, N; seed)
+    rng = MersenneTwister(seed)
+    s_unit = -log.(1 .- rand(rng, N)) # exponentially distributed with mean 1
+    mkpath(dirname(filepath))
+    CSV.write(filepath, DataFrame(node = 1:N, s_unit = s_unit))
+end
+
+# File with the overlap of the network of task `task_id`.
+function overlap_file_WS(exp_data_dir, df_config, task_id)
+    _,k,β,graph_seed,_,_,distr_seed,_,_,_,_,_,_,_,_,_,ensemble_element = get_network_args_stripped(df_config, task_id)
+    return joinpath(exp_data_dir, "k=$k,β=$β", "gfl_overlap", "graph_seed=$graph_seed,distr_seed=$distr_seed,k=$k,β=$β,ensemble_element=$ensemble_element.csv")
 end
 
 """
@@ -370,7 +716,7 @@ Calculates mean and standard error.
 """
 # CHECK normalized sum of lines and nodes (not used in paper) again.
 function postprocess_jarray_data(exp_name_date)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+    exp_data_dir = exp_dir(exp_name_date)
 
     # load config file, and parameters
     df_config = DataFrame(CSV.File(joinpath(exp_data_dir, "config.csv")))
@@ -416,7 +762,7 @@ function postprocess_jarray_data(exp_name_date)
             select!(df_avg_error, Not([:graph_seed, :distr_seed, :filepath_steady_state, :filepath_graph, :ensemble_element]))
         end
         network = import_system_wrapper(df_config, 1)
-    elseif exp_name_date[1:3] == "RTS"
+    elseif single_system_experiment(exp_name_date)
         select!(df_avg_error, Not([:ensemble_element]))
         network = RTS_import_system_wrapper(df_config, 1)
     else
@@ -435,12 +781,12 @@ function postprocess_jarray_data(exp_name_date)
         for i in 0:num_parameter_combinations:(length(df_config[!,:ArrayTaskID]) - 1)
             # try...catch is for execution of postprocessing while not all jobs have finished
             try
-                exp_data = joinpath(RESULTS_DIR, exp_name_date)
+                exp_data = exp_dir(exp_name_date)
                 if exp_name_date[1:2] == "WS"
                     N,k,β,graph_seed,μ,σ,distr_seed,K,α,M,γ,τ,freq_bound,trip_lines,trip_nodes,init_pert,ensemble_element = get_network_args_stripped(df_config, (task_id + i))
                     # _,_,_,_,_,_,_,_,_,_,_,_,freq_bound,trip_lines,trip_nodes,_,_ = get_network_args_stripped(df_config, (task_id + i))
                     graph_combinations_path = joinpath(exp_data, "k=$k,β=$β")
-                elseif exp_name_date[1:3] == "RTS"
+                elseif single_system_experiment(exp_name_date)
                     _,_,_,freq_bound,trip_lines,trip_nodes,_,_ = RTS_get_network_args_stripped(df_config, (task_id + i))
                     graph_combinations_path = exp_data
                 end
@@ -452,7 +798,7 @@ function postprocess_jarray_data(exp_name_date)
                 # NOTE USE THIS ONLY FOR SINGLE EXPERIMENT (i.e. not when merging two experiments) ###############
                 if exp_name_date[1:2] == "WS"
                     filename = string("/", string_network_args(df_config, task_id + i), ".csv")
-                elseif exp_name_date[1:3] == "RTS"
+                elseif single_system_experiment(exp_name_date)
                     filename = string("/", RTS_string_network_args(df_config, task_id + i), ".csv")
                 end
 
@@ -501,8 +847,8 @@ function postprocess_jarray_data(exp_name_date)
         df_avg_error[task_id,:ensemble_SE_avg_node_plus_line_failures] = 1 / sqrt(N_ensemble_size) * std((avg_line_failures_ensemble + avg_node_failures_ensemble); corrected=true)
     end
 
-    CSV.write(joinpath(RESULTS_DIR, exp_name_date, "avg_error.csv"), df_avg_error)
-    CSV.write(joinpath(RESULTS_DIR, exp_name_date, "all_failures.csv"), df_all_failures)
+    CSV.write(joinpath(exp_dir(exp_name_date), "avg_error.csv"), df_avg_error)
+    CSV.write(joinpath(exp_dir(exp_name_date), "all_failures.csv"), df_all_failures)
 
     return df_avg_error, df_all_failures
 end

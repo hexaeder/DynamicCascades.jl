@@ -18,8 +18,10 @@ N_new_freq_bounds = length([2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
 # Experiment name
 name = "WS_k=4_exp00_test_"
 long_name = "This is a long name." # for providing more details
-save_graph_and_filepath = true
+save_network_data = true # save graphs, steady states and power injections and their file paths
 solver_name = "Rodas4P()"
+using OrdinaryDiffEq
+solver = Rodas4P() # stored in `exp.params`, used by `scripts/revision1/run_local.jl`
 steadystate_choice = :rootfind # :relaxation
 
 # Graph params #############
@@ -73,4 +75,5 @@ exp_name = string(name, server_string, exp_name_params)
 preprocess_WS(complement_to_existing_exp, existing_exp_name, name, exp_name, long_name,
     save_network_data, solver_name, steadystate_choice, N_ensemble_size, k_vals, β_vals, N_nodes, 
     inertia_values, K_vals, γ_vals, relate_inertia_and_damping, γ_eq_sq_I, γ_eq_I, τ_vals, σ_vals, μ_vals,
-    failure_modes, gen_model, init_pert, freq_bounds, α_vals, monitored_power_flow)
+    failure_modes, gen_model, init_pert, freq_bounds, α_vals, monitored_power_flow;
+    solver)

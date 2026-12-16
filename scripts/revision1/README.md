@@ -1,0 +1,92 @@
+# Revision 1: reproduce the results
+
+Code for the results added in the revision of "Nodal Braess's paradox and inertia
+destabilization with dynamic node and line failures in power grids"
+([arXiv:2606.20060](https://arxiv.org/abs/2606.20060)). The results of the submitted version
+are reproduced as described in the branch
+[`submission`](https://github.com/hexaeder/DynamicCascades.jl/tree/submission).
+
+## Setup
+
+- Julia 1.11.0 (with [juliaup](https://github.com/JuliaLang/juliaup): `juliaup add 1.11.0`). In
+  the package folder: `julia +1.11.0 --project=. -e 'using Pkg; Pkg.instantiate()'`.
+- **Published experiments** of the submitted manuscript (WS exp03_2, exp04, exp11, exp12 and
+  RTS exp04, [doi:10.5281/zenodo.20341268](https://doi.org/10.5281/zenodo.20341268)): put them in
+  `simulation_results/` or set the environment variable `DYNCASC_PUBLISHED_RESULTS` to their
+  folder.
+- **Experiments of the revision**: in `revision1_results/`. Download them
+  from the Zenodo record of the revision, or simulate them (below).
+- **Power injections of the published Watts-Strogatz networks**, needed by `WS_exp14.jl`: the
+  published experiments do not store them. `WS_exp14.jl` reads one file `distr_seed=<seed>.csv`
+  (columns `Pmech`, `Pload`) per network from `revision1_results/inputs/WS_power_injections/`
+  (another folder: `DYNCASC_WS_INJECTIONS`); they were drawn with Julia 1.8.4, as in the published
+  experiments.
+
+All commands are run from the package folder.
+
+## Figures, tables and numbers
+
+    julia +1.11.0 --project=. scripts/revision1/figures/<script>.jl [output folder]
+
+writes the figures, table rows and numbers to `revision1_results/figures/`. Every script stops
+with an error if a number quoted in the paper or in the reply to the reviewers is not
+reproduced. No script simulates; they read the experiments below.
+
+| Comment | Paper | Script (`figures/`) | Experiments |
+| --- | --- | --- | --- |
+
+
+## Experiments
+
+One script per experiment creates it in `revision1_results/`, simulates all its tasks and
+computes the averages:
+
+    julia +1.11.0 scripts/revision1/WS_exp14.jl --workers 4
+
+- `--workers N`: number of Julia processes (about 2.5 GB of memory each), `--tasks first:last`:
+  only these tasks (start the command again without it to compute the averages),
+  `--overwrite`: simulate tasks again that have a result file. An interrupted run continues
+  when the same command is started again.
+- Run `WS_exp14.jl` first: the other experiments with the published networks take them from it.
+- On a SLURM cluster: `sbatch scripts/revision1/cluster_job.sh WS_exp14.jl` (one node, one worker
+  per core; see the file). Create `revision1_results/logs/` first.
+
+All experiments use the line and node failure model, `Rodas4P` with the sparse Jacobian and
+KLU, `reltol = 1e-8`, `abstol = 1e-6`, unless stated otherwise. A task is one network with one
+parameter set; every trigger is simulated once per task. Grids of the published experiments:
+WS exp04, 9 inertia values (0.2 to 30 s²) × 31 bounds (0.005 to 0.8 Hz); RTS exp04, 17 inertia
+scalings (0.2 to 20) × 52 bounds (0.01 to 2.0 Hz).
+
+| Experiment | Content |
+| --- | --- |
+
+New networks (`exp13`, `exp18`–`exp21`) use seeds from 1001; a seed is skipped if no steady
+
+### Experiment folders and result files
+
+As for the published experiments: `config.csv` (one row per task), `exp.params` and
+`exp_params.csv`, one result file per task, `avg_error.csv` and `all_failures.csv` (averages).
+WS experiments also store graph, steady state and power injections of every network. Pair
+experiments store the pairs (`triggers.csv` for RTS, `k=4,β=0.5/triggers/` for WS), in the
+order of the rows of the result files.
+
+| Column | Content |
+| --- | --- |
+| `number_failures_lines`, `number_failures_nodes` | failed lines and nodes, without the trigger |
+| `trigger` | the initially failing line, or the two lines of a pair joined by `;` |
+| `failed_lines`, `failed_nodes` | failed lines (without the trigger) and nodes in the order of failure, joined by `;` |
+| `t_last_failure` | time of the last failure (0.1 s, the time of the trigger, if nothing else failed) |
+| `t_end`, `retcode` | end of the simulation and return code of the solver (`Terminated`: steady state) |
+
+Experiments without failures (`RTS_exp08`, WS `exp15`) have one row per trigger and swing node:
+`trigger`, `node`, `f_peak` (maximum of \|f(t)\| in Hz), `t_peak`, `adjacent` (the node is an end
+node of the trigger).
+
+## Code structure
+
+- `experiment.jl`: common part of the experiment scripts.
+- `run_local.jl`: simulation of the tasks of an experiment on one machine.
+- `job_task.jl`: simulation of one task.
+- `cluster_job.sh`: an experiment as a SLURM job.
+- `src/ND_model.jl`: `simulate` reuses the network of a task and can use a sparse Jacobian (`jacobian_prototype`).
+- `src/helpers.jl`: creation of experiments (`preprocess_WS`, `preprocess_RTS`, pairs of lines as triggers).

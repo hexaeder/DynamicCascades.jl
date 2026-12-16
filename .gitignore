@@ -19,3 +19,6 @@ test_new_ND/sol_objects_test/
 scripts/ML_clustering/data/run_251009_01
 /simulation_results
 /generated_figs
+/revision1_results
+/revision1_exploration_results
+/scripts/revision1_exploration

@@ -364,7 +364,7 @@ function simulate(exp_name_date, task_id, initial_fail; kwargs...)
     ###
     ### read in parameters, graphs and steady states
     ###
-    df_config = DataFrame(CSV.File(joinpath(RESULTS_DIR, exp_name_date, "config.csv")))
+    df_config = DataFrame(CSV.File(joinpath(exp_dir(exp_name_date), "config.csv")))
 
     # load parameters, network (=MetaGraph object with associated parametes) and  graph (=mathematical graph)
     if exp_name_date[1:2] == "WS" 
