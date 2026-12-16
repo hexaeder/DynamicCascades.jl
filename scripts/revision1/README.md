@@ -43,6 +43,7 @@ reproduced. No script simulates; they read the experiments below.
 | R2.9 | Suppl. Note S9: Table S5 | `R2.9_network_size.jl` | WS exp18–exp21, published WS exp04 |
 | R2.11 | Main Fig. 5 (panel c new); Suppl. Fig. 14 | `R2.11_reference_models.jl` | published WS exp04, exp11, exp12 |
 | R3.7 | Suppl. Note S13: Figs. 27, 28 | `R3.7_load_shed.jl` | RTS_exp07 |
+| R4.4 | Suppl. Note S12: Fig. 26 | `R4.4_gfl_generation.jl` | WS exp16, published WS exp04 |
 
 `figures/common.jl` holds the common part (fonts of the paper, names of the published
 experiments, loading of the cascades, check of the quoted numbers).
@@ -77,6 +78,7 @@ scalings (0.2 to 20) × 52 bounds (0.01 to 2.0 Hz).
 | WS `exp13` | new ensembles, β = 0.1, 0.25, 0.5, 1.0 (64 networks each), I = 7.5, f_b = 0.03, 0.15 Hz |
 | WS `exp14` | the published 32 networks, I = 7.5, 30, f_b = 0.03, 0.15 Hz, failed elements and times per cascade |
 | WS `exp15` | no failures after the trigger: peak frequency of every node, 9 inertia values |
+| WS `exp16` | node failure also disconnects the grid-following generation (`SwingDynLoadModel_fail_GFL_generation`): s̄ = 0, 0.3, 0.5, 1.0 × I = 3, 7.5 × f_b = 0.03, 0.15 Hz, and s̄ = 0.3, I = 7.5 × 31 bounds |
 | WS `exp17` | pairs of lines as triggers (100 adjacent, 100 non-adjacent per network), I = 30 × 31 bounds and I = 7.5 × f_b = 0.03, 0.15 Hz |
 | WS `exp18`–`exp21` | network size N = 10, 20, 50, 200 (320, 160, 64, 32 new networks), I = 7.5 × the bounds |
 | WS `exp22` | f_b = 0.001 to 0.004 Hz, I = 10, 20, 30 |
@@ -117,3 +119,4 @@ node of the trigger).
 - `src/helpers.jl`: creation of experiments (`preprocess_WS`, `preprocess_RTS`, pairs of lines as triggers).
 - `src/import_ieee118.jl`: the IEEE 118-bus case.
 - `src/statistics.jl`: Braessness statistics with the network as unit.
+- `src/ND_model.jl`: node model `SwingDynLoadModel_fail_GFL_generation`.

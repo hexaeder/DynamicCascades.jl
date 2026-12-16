@@ -15,6 +15,7 @@ using SparseArrays: sparse
 
 export simulate, nd_model_and_CB!, steadystate, jacobian_prototype
 export SwingDynLoadModel, SwingDynLoadModel_change_Pmech_only, SwingDynLoadModel_change_to_BH_only
+export SwingDynLoadModel_fail_GFL_generation
 
 
 ###
@@ -69,6 +70,46 @@ end
             1/τ * (Pmech - Pload + Pel) # load mode, # NOTE Pmech is set to zero in CB
         )
         Dt(ω) ~ ifelse((node_swing_stat == 1) | (node_swing_stat == 3),
+            1/M * (Pmech - Pload - D*ω + Pel), # gen mode
+            0.0                                # load mode
+        )
+        Pinj ~ -Pel
+        f ~ ω/(2π)
+        ΔP ~ Pmech - Pload + Pel
+    end
+end
+
+#= Same variables, parameters and equations as `SwingDynLoad`, plus the parameter `s`. `s`
+does not appear in the equations: it is used by the callback of
+`SwingDynLoadModel_fail_GFL_generation`. =#
+@mtkmodel SwingDynLoadGFL begin
+    @variables begin
+        θ(t) = 0.0, [description = "Voltage angle", output=true]
+        ω(t) = 0.0, [description = "Rotor angular frequency"]
+        Pel(t), [description = "Electical power flowing from network into node", input=true]
+        Pinj(t), [description = "Electical power injected into network"]
+        f(t), [description = "Rotor frequency"]
+        ΔP(t), [description = "Power to be compensated at node: Pmech - Pload + Pel"]
+    end
+    @parameters begin
+        M = 1, [description = "Inertia"]
+        D = 1, [description = "Damping"]
+        Pmech = 1.0, [description = "Mechanical Power"]
+        τ = 1.0, [description = "dyn load time constant"]
+        Pload = 1.0, [description = "Load Power"]
+        s = 0.0, [description = "Grid-following generation that is balanced by load at the same node (overlap), used in callback"]
+        # parameters for callback
+        node_swing_stat = 1, [description = """ indicates node type: 
+                                                1: swing node
+                                                0: full failure (inertia failure and power failure)"""]
+        ωmax = Inf, [description = "Maximum rotor frequency, used in callback"]
+    end
+    @equations begin
+        Dt(θ) ~ ifelse(node_swing_stat == 1,
+            ω,                          # gen mode
+            1/τ * (Pmech - Pload + Pel) # load mode, # NOTE Pmech is set to zero in CB
+        )
+        Dt(ω) ~ ifelse(node_swing_stat == 1,
             1/M * (Pmech - Pload - D*ω + Pel), # gen mode
             0.0                                # load mode
         )
@@ -173,6 +214,62 @@ function SwingDynLoadModel_change_Pmech_only(; vidx=nothing, kwargs...)
     `cb = ContinousComponentCallback(cond, affect; affect_neg! = nothing)` results in
     `ERROR: ArgumentError: affect_neg! not supported yet. Please raise issue.` 
     =#
+    set_callback!(vm, cb)
+    vm
+end
+
+"""
+    SwingDynLoadModel_fail_GFL_generation(; fail_GFL_generation=true, kwargs...)
+
+Node model in which a node failure also disconnects the grid-following generation of the
+node. As in `SwingDynLoadModel`, a node that reaches the frequency bound `ωmax` loses its
+inertia and its grid-forming injection (`Pmech = 0`) and becomes a dynamic load.
+
+`Pload` is the net grid-following consumption of the node, `Pload = -P_GFL`. It is split
+into a generation part and a load part,
+
+    P_GFL = P_GFL_generation + P_GFL_loads,
+    P_GFL_generation = max(P_GFL, 0) + s,    P_GFL_loads = min(P_GFL, 0) - s,    s ≥ 0.
+
+The parameter `s` is the grid-following generation that is balanced by the same amount of
+load at the node. The sum is `P_GFL` for every `s`, so the intact network does not depend
+on `s`. The node failure sets `P_GFL_generation = 0`, i.e. `P_GFL = min(P_GFL, 0) - s`.
+In terms of the stored parameter:
+
+    Pload -> max(Pload, 0) + s
+
+`s` is taken from the node property `:s` of the network (see `nd_model_and_CB!`), default 0.
+
+`fail_GFL_generation=false` leaves `Pload` unchanged in a node failure. The model then
+does the same as `SwingDynLoadModel`; this is used to test the model.
+"""
+function SwingDynLoadModel_fail_GFL_generation(; vidx=nothing, fail_GFL_generation=true, kwargs...)
+    model = SwingDynLoadGFL(name = :swing_dyn_load_fail_GFL_generation; kwargs...)
+    vm = VertexModel(model, [:Pel], [:θ])
+    !isnothing(vidx) && set_graphelement!(vm, vidx)
+
+    # define callback, but only if :ωmax != Inf
+    get_default(vm, :ωmax) == Inf && return vm
+
+    cond = ComponentCondition([:ω], [:ωmax]) do u, p, t
+        abs(u[:ω]) - p[:ωmax]
+    end
+    affect = ComponentAffect([:ω], [:node_swing_stat, :Pmech, :Pload, :s]) do u, p, ctx
+        #= A node fails only once. `ContinousComponentCallback` also calls the affect at a
+        downcrossing of the condition (see `SwingDynLoadModel_change_Pmech_only`). Without
+        this check `s` could be added to `Pload` a second time. =#
+        if p[:node_swing_stat] == 1
+            Pload_before = p[:Pload]
+            u[:ω] = 0.0
+            p[:node_swing_stat] = 0
+            p[:Pmech] = 0
+            if fail_GFL_generation
+                p[:Pload] = max(p[:Pload], 0.0) + p[:s]
+            end
+            println("Vertex $(ctx.vidx) tripped at t=$(ctx.integrator.t): Pload=$(Pload_before) set to Pload=$(p[:Pload])")
+        end
+    end
+    cb = ContinousComponentCallback(cond, affect)
     set_callback!(vm, cb)
     vm
 end
@@ -453,7 +550,10 @@ function nd_model_and_CB!(network::MetaGraph;
             M = ustrip(u"s^2", get_prop(network, i, :_M))
             γ = ustrip(u"s", get_prop(network, i, :damping))
             Pmech = ustrip(u"pu", get_prop(network, i, :Pmech))
-            vm = gen_model(M=M, D=γ,τ=τ,ωmax=ωmax,Pmech=Pmech,Pload=Pload)
+            #= Node property `:s` (only set for `SwingDynLoadModel_fail_GFL_generation`): the
+            grid-following generation that is balanced by load at the same node. =#
+            gfl = has_prop(network, i, :s) ? (; s=ustrip(u"pu", get_prop(network, i, :s))) : (;)
+            vm = gen_model(; M=M, D=γ, τ=τ, ωmax=ωmax, Pmech=Pmech, Pload=Pload, gfl...)
         elseif type == :load
             vm = DynLoadModel(τ=τ,Pload=Pload) 
         else

@@ -89,6 +89,13 @@ function run_task_WS(exp_name_date, task_id; overwrite=true)
     set_prop!(network, 1:nv(network), :Pmech, power_injections_dict[:Pmech])
     set_prop!(network, 1:nv(network), :Pload, power_injections_dict[:Pload])
 
+    #= Experiments with the parameter `s_mean` (node model `SwingDynLoadModel_fail_GFL_generation`):
+    overlap `s` of grid-following generation and load at every node, see `write_overlap_file`. =#
+    if "s_mean" in names(df_config)
+        s_unit = CSV.File(overlap_file_WS(exp_data_dir, df_config, task_id))[:s_unit]
+        set_prop!(network, 1:nv(network), :s, df_config[task_id, :s_mean] .* s_unit)
+    end
+
     df_result = simulate_task(network, x_static, exp_params_dict, trip_lines, trip_nodes, freq_bound,
                     trigger_file_WS(exp_data_dir, df_config, task_id))
 
