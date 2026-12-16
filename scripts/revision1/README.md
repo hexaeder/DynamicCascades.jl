@@ -44,6 +44,7 @@ reproduced. No script simulates; they read the experiments below.
 | R2.11 | Main Fig. 5 (panel c new); Suppl. Fig. 14 | `R2.11_reference_models.jl` | published WS exp04, exp11, exp12 |
 | R3.7 | Suppl. Note S13: Figs. 27, 28 | `R3.7_load_shed.jl` | RTS_exp07 |
 | R4.4 | Suppl. Note S12: Fig. 26 | `R4.4_gfl_generation.jl` | WS exp16, published WS exp04 |
+| – | Suppl. Fig. 12 (node failure only model) | `node_failure_only.jl` | WS exp24, published WS exp03_2 |
 
 `figures/common.jl` holds the common part (fonts of the paper, names of the published
 experiments, loading of the cascades, check of the quoted numbers).
@@ -83,6 +84,7 @@ scalings (0.2 to 20) × 52 bounds (0.01 to 2.0 Hz).
 | WS `exp18`–`exp21` | network size N = 10, 20, 50, 200 (320, 160, 64, 32 new networks), I = 7.5 × the bounds |
 | WS `exp22` | f_b = 0.001 to 0.004 Hz, I = 10, 20, 30 |
 | WS `exp23` | the pairs of `exp17`, 9 inertia values × f_b = 0.01, 0.03, 0.15 Hz |
+| WS `exp24` | node failure only model (lines cannot fail), 9 inertia values × the 25 bounds up to 0.15 Hz |
 | WS `exp25` | the pairs of `exp17`, I = 7.5 × 31 bounds |
 
 New networks (`exp13`, `exp18`–`exp21`) use seeds from 1001; a seed is skipped if no steady
