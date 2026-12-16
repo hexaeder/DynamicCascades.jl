@@ -10,9 +10,10 @@ using OrdinaryDiffEq
 # using OrdinaryDiffEqTsit5
 using SciMLNLSolve
 using MetaGraphs
+using SparseArrays: sparse
 
 
-export simulate, nd_model_and_CB!, steadystate
+export simulate, nd_model_and_CB!, steadystate, jacobian_prototype
 export SwingDynLoadModel, SwingDynLoadModel_change_Pmech_only, SwingDynLoadModel_change_to_BH_only
 
 
@@ -229,6 +230,15 @@ Reusing the `Network` object
     as `nw`. In that case the kwargs `graph`, `gen_model`, `trip_lines`, `trip_nodes`
     and `freq_bound` of `simulate` are NOT used: they have to be passed to
     `nd_model_and_CB!`. `nw` is left unchanged by `simulate`, also if `simulate` throws.
+
+Sparse Jacobian
+  - `jac_prototype = nothing`: by default the Jacobian is a dense matrix. Pass
+    `jac_prototype = jacobian_prototype(nw)` to compute and factorize it as a sparse
+    matrix. Combine this with a sparse linear solver, e.g.
+    `solver = Rodas4P(linsolve=KLUFactorization())` (`using LinearSolve`).
+    The sparse path solves the same equations, but the linear systems are solved in a
+    different order of operations. The trajectories therefore agree with the dense
+    path only up to the solver tolerance, not bit by bit (see `jacobian_prototype`).
 """
 function simulate(network;
     verbose=true,
@@ -246,7 +256,8 @@ function simulate(network;
     solver = Rodas4P(),
     solverargs = (;reltol=1e-8, abstol=1e-6),
     warn=true,
-    nw=nothing # prebuilt `Network`, see docstring
+    nw=nothing, # prebuilt `Network`, see docstring
+    jac_prototype=nothing # sparsity pattern of the Jacobian, see docstring
     )
 
     if isnothing(nw)
@@ -328,7 +339,7 @@ function simulate(network;
         (`AutoSpecialize`) and the Rosenbrock solvers then compute the Jacobian with ForwardDiff
         chunk size 1, i.e. with one RHS evaluation per state. With an explicit `ODEFunction` the
         default chunk size (12) is used. The trajectories are identical. =#
-        prob = ODEProblem(ODEFunction(nw), uflat(s0), tspan, pflat(s0), callback=cbs);
+        prob = ODEProblem(ODEFunction(nw; jac_prototype=jac_prototype), uflat(s0), tspan, pflat(s0), callback=cbs);
         solve(prob, solver; solverargs...);
     finally
         # restore the CBs of the initially failing lines (see above)
@@ -471,6 +482,51 @@ function nd_model_and_CB!(network::MetaGraph;
 
     # generate `Network` object
     return nw = Network(graph, vm_array, em_array)
+end
+
+"""
+    jacobian_prototype(nw::Network)
+
+Sparsity pattern of the Jacobian of the network ODE, to be passed to `simulate` as
+`jac_prototype`. Returns a sparse matrix with a (structural) non-zero wherever the
+derivative of state `a` can depend on state `b`:
+
+  1. the states of a vertex depend on all states of the same vertex (`θ`, and `ω` for
+     swing nodes),
+  2. the states of a vertex depend on the voltage angle `θ` of every vertex it shares a
+     line with. The lines are static: the flow on a line is a function of the two
+     adjacent angles only.
+
+This holds for every state of the cascade (failed lines, failed nodes, all node models
+in this file), so the pattern contains the true Jacobian at all times. Entries of the
+pattern that are zero in the true Jacobian (e.g. for a tripped line) do no harm.
+
+With the pattern the solver can use a sparse LU factorization. The Jacobian then needs one
+RHS evaluation per colour of the pattern instead of one per chunk of states (fewer for the
+WS networks with N=100, the same number for RTS-GMLC).
+
+NOTE The pattern has to contain the true Jacobian: nothing checks this at runtime, and a
+missing entry makes the solver slow or wrong without an error. After changing a node or
+line model, compare the pattern with the Jacobian computed by automatic differentiation.
+"""
+function jacobian_prototype(nw)
+    # flat indices of all states of vertex `i` and of its voltage angle
+    states(i) = Int[SII.variable_index(nw, VIndex(i, s)) for s in NetworkDynamics.sym(nw[VIndex(i)])]
+    θ(i) = SII.variable_index(nw, VIndex(i, :θ))
+
+    rows = Int[]; cols = Int[]
+    for i in 1:nv(nw) # 1. own states
+        for a in states(i), b in states(i)
+            push!(rows, a); push!(cols, b)
+        end
+    end
+    for e in nw.im.edgevec # 2. angles of the adjacent vertices (both directions)
+        for (i, j) in ((e.src, e.dst), (e.dst, e.src)), a in states(i)
+            push!(rows, a); push!(cols, θ(j))
+        end
+    end
+    n = NetworkDynamics.dim(nw)
+    return sparse(rows, cols, ones(length(rows)), n, n)
 end
 
 function set_inertia!(network::MetaGraph)
