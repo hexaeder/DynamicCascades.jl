@@ -219,6 +219,16 @@ Choice of ODE solver
   - NOTE With AutoTsit5(Rodas4P()) the CB `TerminateSelectiveSteadyState` does not
     fire. This is probably as `dt` gets too large with higher order stiff solvers (see
     https://docs.sciml.ai/DiffEqDocs/stable/solvers/ode_solve/#Stiff-Problems)
+
+Reusing the `Network` object
+  - `nw = nothing`: by default the NetworkDynamics.jl `Network` is built in every call.
+    Building it is expensive (about 1.4 s for WS with N=100, 0.65 s for RTS-GMLC) and
+    it only depends on `network`, `graph`, `gen_model`, `trip_lines`, `trip_nodes` and
+    `freq_bound`. When many cascades of the same parameter set are simulated (e.g.
+    one per initially failing line), build it once with `nd_model_and_CB!` and pass it
+    as `nw`. In that case the kwargs `graph`, `gen_model`, `trip_lines`, `trip_nodes`
+    and `freq_bound` of `simulate` are NOT used: they have to be passed to
+    `nd_model_and_CB!`. `nw` is left unchanged by `simulate`, also if `simulate` throws.
 """
 function simulate(network;
     verbose=true,
@@ -235,15 +245,18 @@ function simulate(network;
     terminate_steady_state=true,
     solver = Rodas4P(),
     solverargs = (;reltol=1e-8, abstol=1e-6),
-    warn=true
+    warn=true,
+    nw=nothing # prebuilt `Network`, see docstring
     )
 
-    nw = nd_model_and_CB!(network; 
-            graph=graph,
-            gen_model=gen_model,
-            trip_lines=trip_lines,
-            trip_nodes=trip_nodes,
-            freq_bound=freq_bound)
+    if isnothing(nw)
+        nw = nd_model_and_CB!(network; 
+                graph=graph,
+                gen_model=gen_model,
+                trip_lines=trip_lines,
+                trip_nodes=trip_nodes,
+                freq_bound=freq_bound)
+    end
 
     ###
     ### checks
@@ -267,44 +280,58 @@ function simulate(network;
     ###
     ### set initial perturbation CB
     ###
-    if !isempty(initial_fail)
-        # set initial perturbation CB
-        init_perturb = PresetTimeComponentCallback(failtime,
-            ComponentAffect([], [:line_stat]) do u, p, ctx
-                println("Shutdown line $(ctx.eidx) at t=$(ctx.integrator.t)")
-                p[:line_stat] = 0
+    #= The initial perturbation CB below overwrites the overload CB of the initially failing
+    lines. The overwritten CBs are stored here and restored after `solve`, so that a `nw`
+    that is passed in can be reused for the next cascade. =#
+    overwritten_cbs = [NetworkDynamics.has_callback(nw[EIndex(i)]) ? NetworkDynamics.get_metadata(nw[EIndex(i)], :callback) : nothing for i in initial_fail]
+    #= `try`/`finally`: the CBs are restored also if anything between here and the end of
+    `solve` throws, so that a `nw` that is passed in is never left with the initial
+    perturbation CB on a line. =#
+    sol = try
+        if !isempty(initial_fail)
+            # set initial perturbation CB
+            init_perturb = PresetTimeComponentCallback(failtime,
+                ComponentAffect([], [:line_stat]) do u, p, ctx
+                    println("Shutdown line $(ctx.eidx) at t=$(ctx.integrator.t)")
+                    p[:line_stat] = 0
+                end
+            )
+            # set_callback!(nw[EIndex(initial_fail)], init_perturb)
+            for i in initial_fail
+                set_callback!(nw[EIndex(i)], init_perturb)
             end
-        )
-        # set_callback!(nw[EIndex(initial_fail)], init_perturb)
-        for i in initial_fail
-            set_callback!(nw[EIndex(i)], init_perturb)
+        end
+
+        ###
+        ### solve ODE problem
+        ###
+        min_t = isempty(initial_fail) ? nothing : failtime+eps(failtime)
+        cbs = CallbackSet(get_callbacks(nw), TerminateSelectiveSteadyState(nw;min_t))
+
+        ## Allow switching off CBs at time `t_stop_CBs`
+        if !isempty(t_stop_CBs)
+            # `affect!` function 
+            function set_rating_and_ωmax_to_Inf!(integrator)
+                println("Switching off line and node failure CBs by setting `rating = ωmax = Inf` at t=$(integrator.t)")
+                p = NWParameter(integrator) # get indexable parameter object
+                p.v[:, :ωmax] .= Inf
+                p.e[:, :rating] .= Inf
+                auto_dt_reset!(integrator)
+                save_parameters!(integrator)
+                nothing
+            end
+            stop_cb = PresetTimeCallback(t_stop_CBs, integrator->set_rating_and_ωmax_to_Inf!(integrator));
+            cbs = CallbackSet(stop_cb, cbs)
+        end
+
+        prob = ODEProblem(nw, uflat(s0), tspan, pflat(s0), callback=cbs);
+        solve(prob, solver; solverargs...);
+    finally
+        # restore the CBs of the initially failing lines (see above)
+        for (i, cb) in zip(initial_fail, overwritten_cbs)
+            isnothing(cb) ? NetworkDynamics.delete_metadata!(nw[EIndex(i)], :callback) : set_callback!(nw[EIndex(i)], cb)
         end
     end
-
-    ###
-    ### solve ODE problem
-    ###
-    min_t = isempty(initial_fail) ? nothing : failtime+eps(failtime)
-    cbs = CallbackSet(get_callbacks(nw), TerminateSelectiveSteadyState(nw;min_t))
-
-    ## Allow switching off CBs at time `t_stop_CBs`
-    if !isempty(t_stop_CBs)
-        # `affect!` function 
-        function set_rating_and_ωmax_to_Inf!(integrator)
-            println("Switching off line and node failure CBs by setting `rating = ωmax = Inf` at t=$(integrator.t)")
-            p = NWParameter(integrator) # get indexable parameter object
-            p.v[:, :ωmax] .= Inf
-            p.e[:, :rating] .= Inf
-            auto_dt_reset!(integrator)
-            save_parameters!(integrator)
-            nothing
-        end
-        stop_cb = PresetTimeCallback(t_stop_CBs, integrator->set_rating_and_ωmax_to_Inf!(integrator));
-        cbs = CallbackSet(stop_cb, cbs)
-    end
-
-    prob = ODEProblem(nw, uflat(s0), tspan, pflat(s0), callback=cbs);
-    sol = solve(prob, solver; solverargs...);
 
     if terminate_steady_state
         if sol.t[end] < tspan[2]
