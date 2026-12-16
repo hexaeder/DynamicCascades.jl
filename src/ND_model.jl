@@ -324,7 +324,11 @@ function simulate(network;
             cbs = CallbackSet(stop_cb, cbs)
         end
 
-        prob = ODEProblem(nw, uflat(s0), tspan, pflat(s0), callback=cbs);
+        #= `ODEFunction(nw)` instead of `nw`: With `ODEProblem(nw, ...)` SciMLBase wraps the RHS
+        (`AutoSpecialize`) and the Rosenbrock solvers then compute the Jacobian with ForwardDiff
+        chunk size 1, i.e. with one RHS evaluation per state. With an explicit `ODEFunction` the
+        default chunk size (12) is used. The trajectories are identical. =#
+        prob = ODEProblem(ODEFunction(nw), uflat(s0), tspan, pflat(s0), callback=cbs);
         solve(prob, solver; solverargs...);
     finally
         # restore the CBs of the initially failing lines (see above)
