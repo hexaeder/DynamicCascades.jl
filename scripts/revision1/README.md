@@ -41,6 +41,7 @@ reproduced. No script simulates; they read the experiments below.
 | R2.4, R2.8 | main Fig. 4; Suppl. Fig. 13 a, c, e; Suppl. Note S7: Table S2, Figs. 17–19 | `R2.4_statistics.jl` | WS exp13, published WS exp04 |
 | R2.6 | Suppl. Note S10: Figs. 22–24 | `R2.6_line_pairs.jl` | WS exp17, exp23, exp25, RTS_exp07, RTS_exp09, published WS exp04 |
 | R2.9 | Suppl. Note S9: Table S5 | `R2.9_network_size.jl` | WS exp18–exp21, published WS exp04 |
+| R2.11 | Main Fig. 5 (panel c new); Suppl. Fig. 14 | `R2.11_reference_models.jl` | published WS exp04, exp11, exp12 |
 
 `figures/common.jl` holds the common part (fonts of the paper, names of the published
 experiments, loading of the cascades, check of the quoted numbers).
