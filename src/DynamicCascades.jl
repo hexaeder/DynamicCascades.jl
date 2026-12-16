@@ -121,5 +121,6 @@ include("import_ieee118.jl")
 
 include("ND_model.jl")
 include("visualization.jl")
+include("statistics.jl")
 
 end

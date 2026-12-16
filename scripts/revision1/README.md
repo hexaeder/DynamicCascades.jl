@@ -38,6 +38,7 @@ reproduced. No script simulates; they read the experiments below.
 | R2.2 | main Fig. 2; Suppl. Figs. 10, 11 | `R2.2_f_b_scans.jl` | published WS exp04, RTS exp04 |
 | R2.2 | Suppl. Note S11: Table S6, Fig. 25 | `R2.2_frequency_scale.jl` | WS exp15, exp22, RTS_exp08, published WS exp04, RTS exp04 |
 | R2.3 | Suppl. Note S2: Fig. 3 | `R2.3_ieee118.jl` | IEEE118_exp01, published RTS exp04 |
+| R2.4, R2.8 | main Fig. 4; Suppl. Fig. 13 a, c, e; Suppl. Note S7: Table S2, Figs. 17–19 | `R2.4_statistics.jl` | WS exp13, published WS exp04 |
 
 `figures/common.jl` holds the common part (fonts of the paper, names of the published
 experiments, loading of the cascades, check of the quoted numbers).
@@ -68,6 +69,7 @@ scalings (0.2 to 20) × 52 bounds (0.01 to 2.0 Hz).
 | `RTS_exp07` | grid of RTS exp04, every line as trigger, failed elements and times per cascade |
 | `RTS_exp08` | no failures after the trigger: peak frequency of every swing node, 17 scalings |
 | `IEEE118_exp01` | IEEE 118-bus case, grid of RTS exp04 plus f_b = 0.02 to 0.06 Hz |
+| WS `exp13` | new ensembles, β = 0.1, 0.25, 0.5, 1.0 (64 networks each), I = 7.5, f_b = 0.03, 0.15 Hz |
 | WS `exp14` | the published 32 networks, I = 7.5, 30, f_b = 0.03, 0.15 Hz, failed elements and times per cascade |
 | WS `exp15` | no failures after the trigger: peak frequency of every node, 9 inertia values |
 | WS `exp22` | f_b = 0.001 to 0.004 Hz, I = 10, 20, 30 |
@@ -105,3 +107,4 @@ node of the trigger).
 - `src/ND_model.jl`: `simulate` reuses the network of a task and can use a sparse Jacobian (`jacobian_prototype`).
 - `src/helpers.jl`: creation of experiments (`preprocess_WS`, `preprocess_RTS`, pairs of lines as triggers).
 - `src/import_ieee118.jl`: the IEEE 118-bus case.
+- `src/statistics.jl`: Braessness statistics with the network as unit.
