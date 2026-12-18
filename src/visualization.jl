@@ -147,15 +147,36 @@ function get_line_failures(exp_data_dir, df_config, task_id)
 end
 
 """
-Get taks_id for given parameters.
+    get_task_id(df, f_b, I, ensemble_element; β=nothing, N=nothing)
+
+Get task_id for given parameters. `β` and `N` have to be given if the experiment contains
+several values of them (otherwise the first task that matches the other parameters would
+be returned, whatever its β and N).
 """
-function get_task_id(df, f_b, I, ensemble_element)
+function get_task_id(df, f_b, I, ensemble_element; β=nothing, N=nothing)
+    check_β_and_N(df, β, N)
     for task_id in df.ArrayTaskID
-        if I==df[task_id,:inertia_values] && f_b==df[task_id,:freq_bounds] && ensemble_element==df[task_id,:ensemble_element]
+        if I==df[task_id,:inertia_values] && f_b==df[task_id,:freq_bounds] && ensemble_element==df[task_id,:ensemble_element] &&
+                (isnothing(β) || β==df[task_id,:β]) && (isnothing(N) || N==df[task_id,:N_nodes])
             println("task_id=$task_id")
             return task_id
         end
     end
+end
+
+# An experiment with several values of β (or N) needs the keyword argument `β` (or `N`).
+function check_β_and_N(df_config, β, N)
+    for (value, column, name) in ((β, "β", "β"), (N, "N_nodes", "N"))
+        if isnothing(value) && column in names(df_config) && length(unique(df_config[!, column])) > 1
+            error("The experiment contains several values of $name: $(unique(df_config[!, column])). Pass the keyword argument `$name`.")
+        end
+    end
+end
+
+# Name of the file with the failures for given parameters (see `write_failures_f_b_to_df`).
+function braessness_data_file(exp_data_dir, I, f_b; β=nothing, N=nothing)
+    suffix = string(isnothing(β) ? "" : ",β=$β", isnothing(N) ? "" : ",N=$N")
+    return joinpath(exp_data_dir, "braessness_lines", "braessness_data", "I=$I,f_b=$f_b$suffix.csv")
 end
 
 
@@ -220,13 +241,21 @@ function dist_vertices_after_edge_removal(graph)
 end
 
 """
+    write_failures_f_b_to_df(exp_name_date, freq_bounds, I; β=nothing, N=nothing)
+
 Saves a df for each frequency bound f_b  in `freq_bounds` (for given inertia I)
 Output-columns in df: ArrayTaskID,ensemble_element,initially_failed_line,number_failures_lines,number_failures_nodes
 (This function only preprocesses the result data)
+
+`β` and `N` select the networks in an experiment with several values of β or N (see
+`get_task_id`); they are then part of the file name: `I=<I>,f_b=<f_b>,β=<β>,N=<N>.csv`.
+For experiments with other triggers than single lines, `initially_failed_line` is the
+number of the trigger (row of the result file).
 """
-function write_failures_f_b_to_df(exp_name_date, freq_bounds, I)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+function write_failures_f_b_to_df(exp_name_date, freq_bounds, I; β=nothing, N=nothing)
+    exp_data_dir = exp_dir(exp_name_date)
     df_config = DataFrame(CSV.File(joinpath(exp_data_dir, "config.csv")))
+    check_β_and_N(df_config, β, N)
 
     exp_params_dict = Serialization.deserialize(joinpath(exp_data_dir, "exp.params"))
     N_ensemble_size = exp_params_dict[:N_ensemble_size]
@@ -247,7 +276,7 @@ function write_failures_f_b_to_df(exp_name_date, freq_bounds, I)
         # stack ensemble elements in df
         for ensemble_element in 1:N_ensemble_size
             ## y-Axis
-            task_id = get_task_id(df_config, f_b, I, ensemble_element)
+            task_id = get_task_id(df_config, f_b, I, ensemble_element; β, N)
             line_failures, node_failures = get_line_failures(exp_data_dir, df_config, task_id)
 
             # number of edges
@@ -266,7 +295,7 @@ function write_failures_f_b_to_df(exp_name_date, freq_bounds, I)
             # append to master dataframe
             append!(df, df_iter)
         end
-        CSV.write(joinpath(exp_data_dir,"braessness_lines", "braessness_data", "I=$I,f_b=$f_b.csv"), df)
+        CSV.write(braessness_data_file(exp_data_dir, I, f_b; β, N), df)
     end
 end
 
@@ -275,7 +304,7 @@ Saves a df with the network measures for the whole ensemble.
 Output-columns in df: ensemble_element,initially_failed_line,rho,dist
 """
 function write_network_measures_to_df(exp_name_date)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+    exp_data_dir = exp_dir(exp_name_date)
     df_config = DataFrame(CSV.File(joinpath(exp_data_dir, "config.csv")))
         
     exp_params_dict = Serialization.deserialize(joinpath(exp_data_dir, "exp.params"))
@@ -327,12 +356,15 @@ function write_network_measures_to_df(exp_name_date)
 end
 
 """
+    get_braessness(exp_name_date, f_b_narrow, f_b_wide, I; exclude_non_triggering=false, β=nothing, N=nothing)
+
 loads dataframes with respective frequencies and calculates braessness
+(`β`, `N`: see `write_failures_f_b_to_df`)
 """
-function get_braessness(exp_name_date, f_b_narrow, f_b_wide, I; exclude_non_triggering=false)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
-    df_narrow = DataFrame(CSV.File(joinpath(exp_data_dir,"braessness_lines", "braessness_data", "I=$I,f_b=$f_b_narrow.csv")))
-    df_wide = DataFrame(CSV.File(joinpath(exp_data_dir,"braessness_lines", "braessness_data", "I=$I,f_b=$f_b_wide.csv")))
+function get_braessness(exp_name_date, f_b_narrow, f_b_wide, I; exclude_non_triggering=false, β=nothing, N=nothing)
+    exp_data_dir = exp_dir(exp_name_date)
+    df_narrow = DataFrame(CSV.File(braessness_data_file(exp_data_dir, I, f_b_narrow; β, N)))
+    df_wide = DataFrame(CSV.File(braessness_data_file(exp_data_dir, I, f_b_wide; β, N)))
     braessness_lines = df_wide.number_failures_lines .- df_narrow.number_failures_lines
     braessness_nodes = df_wide.number_failures_nodes .- df_narrow.number_failures_nodes
 
@@ -350,7 +382,7 @@ end
 loads dataframe with network measures
 """
 function get_network_measures(exp_name_date)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+    exp_data_dir = exp_dir(exp_name_date)
     df_measures = DataFrame(CSV.File(joinpath(exp_data_dir,"braessness_lines", "braessness_data", "measures_ensemble.csv")))
     x_ρ = df_measures.rho
     x_dist = df_measures.dist
@@ -665,9 +697,9 @@ function get_task_ids_and_failed_line_from_coordinates(exp_name_date_x, exp_name
 
     idx = only([i for i in eachindex(ys) if xs[i] == braessness_x && ys[i] == braessness_y])
     
-    exp_data_dir_x = joinpath(RESULTS_DIR, exp_name_date_x)
-    exp_data_dir_y = joinpath(RESULTS_DIR, exp_name_date_y)
-    exp_data_dir_z = joinpath(RESULTS_DIR, exp_name_date_z)
+    exp_data_dir_x = exp_dir(exp_name_date_x)
+    exp_data_dir_y = exp_dir(exp_name_date_y)
+    exp_data_dir_z = exp_dir(exp_name_date_z)
 
     df_narrow_x = DataFrame(CSV.File(joinpath(exp_data_dir_x,"braessness_lines", "braessness_data", "I=$I,f_b=$f_b_narrow.csv")))
     df_wide_x = DataFrame(CSV.File(joinpath(exp_data_dir_x,"braessness_lines", "braessness_data", "I=$I,f_b=$f_b_wide.csv")))
@@ -732,15 +764,15 @@ function get_task_ids_and_failed_line_from_coordinates(exp_name_date_x, exp_name
             elseif exp_name_date[11:12] == "12"
                 gen_model = SwingDynLoadModel_change_Pmech_only
             end
-            # TODO For new WS simulations replace by `gen_model = Serialization.deserialize(joinpath(RESULTS_DIR, exp_name_date, "exp.params"))[:gen_model]`
-            gen_model = exp_name_date[1:7] == "RTS_exp" ? Serialization.deserialize(joinpath(RESULTS_DIR, exp_name_date, "exp.params"))[:gen_model] : gen_model
+            # TODO For new WS simulations replace by `gen_model = Serialization.deserialize(joinpath(exp_dir(exp_name_date), "exp.params"))[:gen_model]`
+            gen_model = exp_name_date[1:7] == "RTS_exp" ? Serialization.deserialize(joinpath(exp_dir(exp_name_date), "exp.params"))[:gen_model] : gen_model
 
             sol = simulate(exp_name_date, task_id, initial_fail;
                 gen_model = gen_model,
                 initial_fail = initial_fail,
                 verbose = true);
             
-            exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+            exp_data_dir = exp_dir(exp_name_date)
             ispath(joinpath(exp_data_dir, "example_trajectories", "sims")) || mkpath(joinpath(exp_data_dir, "example_trajectories", "sims"))
             ispath(joinpath(exp_data_dir, "example_trajectories", "plots")) || mkpath(joinpath(exp_data_dir, "example_trajectories", "plots"))
             Serialization.serialize(joinpath(exp_data_dir, "example_trajectories", "sims", "gen_model=$gen_model,task_id=$task_id,initial_fail=$initial_fail.sol"), sol)
@@ -756,7 +788,7 @@ end
 
 export WS_f_b_vs_failures!
 function WS_f_b_vs_failures!(exp_name_date, left_out_frequencies, left_out_β_values,  ax, i, sum_lines_nodes, normalize; opacity=0.3,linewidth=5, markersize=15)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+    exp_data_dir = exp_dir(exp_name_date)
     exp_params_dict = Serialization.deserialize(joinpath(exp_data_dir, "exp.params"))
     df_config = DataFrame(CSV.File(joinpath(exp_data_dir, "config.csv")))
     
@@ -766,7 +798,7 @@ function WS_f_b_vs_failures!(exp_name_date, left_out_frequencies, left_out_β_va
     filtered_freq_bounds = filter!(x->x ∉ left_out_frequencies, deepcopy(freq_bounds))
     left_out_inertia_values = filter(x -> x != i, deepcopy(inertia_values))
 
-    df_avg_error = DataFrame(CSV.File(joinpath(RESULTS_DIR, exp_name_date, "avg_error.csv")))
+    df_avg_error = DataFrame(CSV.File(joinpath(exp_dir(exp_name_date), "avg_error.csv")))
     inertia_values = exp_params_dict[:inertia_values]
 
     #= Different inertia values for: Ensemble average over normalized average of
@@ -822,7 +854,7 @@ end
 
 export RTS_f_b_vs_failures!
 function RTS_f_b_vs_failures!(exp_name_date, left_out_frequencies,  ax, i, sum_lines_nodes, normalize; opacity=0.3,linewidth=5, markersize=15)
-    exp_data_dir = joinpath(RESULTS_DIR, exp_name_date)
+    exp_data_dir = exp_dir(exp_name_date)
     exp_params_dict = Serialization.deserialize(joinpath(exp_data_dir, "exp.params"))
     df_config = DataFrame(CSV.File(joinpath(exp_data_dir, "config.csv")))
 
@@ -832,7 +864,7 @@ function RTS_f_b_vs_failures!(exp_name_date, left_out_frequencies,  ax, i, sum_l
     filtered_freq_bounds = filter!(x->x ∉ left_out_frequencies, deepcopy(freq_bounds))
     left_out_inertia_values = filter(x -> x != i, deepcopy(inertia_values))
 
-    df_avg_error = DataFrame(CSV.File(joinpath(RESULTS_DIR, exp_name_date, "avg_error.csv")))
+    df_avg_error = DataFrame(CSV.File(joinpath(exp_dir(exp_name_date), "avg_error.csv")))
     inertia_values = exp_params_dict[:inertia_values]
 
     #= Different inertia values for: Ensemble average over normalized average of

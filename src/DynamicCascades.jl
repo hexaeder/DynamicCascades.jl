@@ -7,20 +7,43 @@ using MetaGraphs
 using Missings
 using Unitful
 
-export DATA_DIR, RESULTS_DIR, MA_DIR
+export DATA_DIR, RESULTS_DIR, REVISION1_RESULTS_DIR, MA_DIR
+export exp_dir
 export ON_YOGA, ON_PIK_HPC, ON_POOL
 
 const ON_YOGA = occursin("L7440", gethostname())
 const ON_PIK_HPC = occursin("cs", gethostname())
-# const ON_PIK_HPC = occursin("login", gethostname())
 const ON_POOL = occursin("pool", gethostname())
 
-if ON_YOGA
-    const RESULTS_DIR = abspath(@__DIR__, "..", "simulation_results") 
-elseif ON_PIK_HPC
-    const RESULTS_DIR = abspath(@__DIR__, "..", "..", "MA_data", "results_NB") # generated data
-elseif ON_POOL
-    # TODO
+# Folder with the published experiments (generated data)
+if ON_PIK_HPC
+    const RESULTS_DIR = abspath(@__DIR__, "..", "..", "MA_data", "results_NB")
+else
+    const RESULTS_DIR = abspath(@__DIR__, "..", "simulation_results")
+end
+
+# experiments of revision 1 (new experiments are written here)
+const REVISION1_RESULTS_DIR = abspath(@__DIR__, "..", "revision1_results")
+
+"""
+    exp_dir(exp_name_date)
+
+Folder of the experiment `exp_name_date`. The experiment is searched in
+
+  1. `REVISION1_RESULTS_DIR` (experiments of revision 1),
+  2. the folder given by the environment variable `DYNCASC_PUBLISHED_RESULTS`, if it is
+     set (published experiments on a machine where `RESULTS_DIR` does not hold them),
+  3. `RESULTS_DIR`.
+"""
+function exp_dir(exp_name_date)
+    dirs = [REVISION1_RESULTS_DIR]
+    haskey(ENV, "DYNCASC_PUBLISHED_RESULTS") && push!(dirs, ENV["DYNCASC_PUBLISHED_RESULTS"])
+    push!(dirs, RESULTS_DIR)
+    for dir in dirs
+        path = joinpath(dir, exp_name_date)
+        isdir(path) && return path
+    end
+    error("Experiment `$exp_name_date` not found in $(join(dirs, ", ")).")
 end
 
 const DATA_DIR = abspath(@__DIR__, "..", "data") # data used for simulations
@@ -94,8 +117,10 @@ import_system(sym::Symbol; kwargs...) = import_system(Val(sym); kwargs...)
 
 include("import_rtsgmlc.jl")
 include("import_general_networks.jl")
+include("import_ieee118.jl")
 
 include("ND_model.jl")
 include("visualization.jl")
+include("statistics.jl")
 
 end

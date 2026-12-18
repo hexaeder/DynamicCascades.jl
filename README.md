@@ -4,18 +4,20 @@ Exploring dynamic cascades in power systems featuring dynamic line and node fail
 
 ## Structure of the code
 submission/
- - data/ network data and parameters for the RTS-GMLC test grid (RTS)
+ - data/ network data and parameters for the RTS-GMLC test grid (RTS) and the IEEE 118-bus test system (IEEE118)
  - generated_figs/
  - scripts/
     - paper_plots/ scripts to generate the figures in the paper, they are saved in the directory `generated figs`
     - RTS/ scripts to generate the results for RTS contained in the directory `simulation_results`
     - WS/ scripts to generate the results for Watts-Strogatz networks (WS) contained in the directory `simulation_results`
+    - revision1/ scripts for the results added in the revision, see [scripts/revision1/README.md](scripts/revision1/README.md)
     - examples.jl simple examples how to run the code
- - simulation_results/ 
+ - simulation_results/ results of the submitted version
+ - revision1_results/ results added in the revision
  - src/ core source code defining the dynamic cascading failure model
 
 Software dependencies are defined in /Manifest.toml and /Project.toml that can be used by Pkg (Julia's builtin package manager) for the installation of the software. The typical install time on a "normal" desktop computer is about 5 to 10 minutes. 
-The software has been tested on version `v1.0-submission`.
+The software has been tested on version `v2.0-revision1`.
 
 ## Basic functionality
 The main entrypoint is `simulate` in src/ND_model.jl.
@@ -54,7 +56,12 @@ This uses a job array framework for High-performance computing (HPC). The framew
 ## Reproduction of the figures in the paper
  - create the directory `generated_figs` (see above)
  - use the scripts in `scripts/paper_plots/`
- - if you did not download this from Zenodo, download `simulation_results` from [here](https://doi.org/10.5281/zenodo.20341268) and locate them according to the [Structure of the code](#structure-of-the-code)
+ - if you did not download this from Zenodo, download `simulation_results` and `revision1_results` from [here](https://doi.org/10.5281/zenodo.20341267) and locate them according to the [Structure of the code](#structure-of-the-code)
  - Figure 3 in the paper was created using the
    [legacy branch](https://github.com/hexaeder/DynamicCascades.jl/tree/mwe_old_ND_maybe_plots) that needs an older Julia version and using [Inkscape](https://inkscape.org/). Detailed instructions how to reproduce this figure will be made available upon request.
 
+## Revision 1
+The results added in the revision (scripts in `scripts/revision1/`, results in `revision1_results/`)
+are reproduced as described in [scripts/revision1/README.md](scripts/revision1/README.md): one
+script per experiment simulates it, and one script per reviewer comment in
+`scripts/revision1/figures/` makes its figures, tables and numbers.

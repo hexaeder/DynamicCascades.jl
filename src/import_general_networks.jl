@@ -30,11 +30,15 @@ end
 """
     import_system(:wattsstrogatz)
 
-Creates Watts-Strogatz-graph.
+Creates Watts-Strogatz-graph. If `graph` is given, this graph is used instead of generating
+one from `graph_seed` (e.g. a graph that was saved with an experiment).
 """
-function import_system(::Val{:wattsstrogatz}; N=20, k=4, β=0.5, graph_seed=123, μ=0.0, σ=1.0, distr_seed=1234, K=5.0, α=0.7, M=1u"s^2",  γ=0.1u"s", τ=0.01u"s")
+function import_system(::Val{:wattsstrogatz}; N=20, k=4, β=0.5, graph_seed=123, μ=0.0, σ=1.0, distr_seed=1234, K=5.0, α=0.7, M=1u"s^2",  γ=0.1u"s", τ=0.01u"s", graph=nothing)
     @info "Import system Watts-Strogatz"
-    if graph_seed !== nothing
+    if graph !== nothing
+        @assert nv(graph) == N "The graph has $(nv(graph)) nodes, expected N=$N."
+        g = MetaGraph(graph)
+    elseif graph_seed !== nothing
         g = MetaGraph(watts_strogatz(N, k, β, seed=graph_seed))
     else
         g = MetaGraph(watts_strogatz(N, k, β))

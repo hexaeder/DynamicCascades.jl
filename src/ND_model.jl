@@ -10,10 +10,12 @@ using OrdinaryDiffEq
 # using OrdinaryDiffEqTsit5
 using SciMLNLSolve
 using MetaGraphs
+using SparseArrays: sparse
 
 
-export simulate, nd_model_and_CB!, steadystate
+export simulate, nd_model_and_CB!, steadystate, jacobian_prototype
 export SwingDynLoadModel, SwingDynLoadModel_change_Pmech_only, SwingDynLoadModel_change_to_BH_only
+export SwingDynLoadModel_fail_GFL_generation
 
 
 ###
@@ -68,6 +70,46 @@ end
             1/τ * (Pmech - Pload + Pel) # load mode, # NOTE Pmech is set to zero in CB
         )
         Dt(ω) ~ ifelse((node_swing_stat == 1) | (node_swing_stat == 3),
+            1/M * (Pmech - Pload - D*ω + Pel), # gen mode
+            0.0                                # load mode
+        )
+        Pinj ~ -Pel
+        f ~ ω/(2π)
+        ΔP ~ Pmech - Pload + Pel
+    end
+end
+
+#= Same variables, parameters and equations as `SwingDynLoad`, plus the parameter `s`. `s`
+does not appear in the equations: it is used by the callback of
+`SwingDynLoadModel_fail_GFL_generation`. =#
+@mtkmodel SwingDynLoadGFL begin
+    @variables begin
+        θ(t) = 0.0, [description = "Voltage angle", output=true]
+        ω(t) = 0.0, [description = "Rotor angular frequency"]
+        Pel(t), [description = "Electical power flowing from network into node", input=true]
+        Pinj(t), [description = "Electical power injected into network"]
+        f(t), [description = "Rotor frequency"]
+        ΔP(t), [description = "Power to be compensated at node: Pmech - Pload + Pel"]
+    end
+    @parameters begin
+        M = 1, [description = "Inertia"]
+        D = 1, [description = "Damping"]
+        Pmech = 1.0, [description = "Mechanical Power"]
+        τ = 1.0, [description = "dyn load time constant"]
+        Pload = 1.0, [description = "Load Power"]
+        s = 0.0, [description = "Grid-following generation that is balanced by load at the same node (overlap), used in callback"]
+        # parameters for callback
+        node_swing_stat = 1, [description = """ indicates node type: 
+                                                1: swing node
+                                                0: full failure (inertia failure and power failure)"""]
+        ωmax = Inf, [description = "Maximum rotor frequency, used in callback"]
+    end
+    @equations begin
+        Dt(θ) ~ ifelse(node_swing_stat == 1,
+            ω,                          # gen mode
+            1/τ * (Pmech - Pload + Pel) # load mode, # NOTE Pmech is set to zero in CB
+        )
+        Dt(ω) ~ ifelse(node_swing_stat == 1,
             1/M * (Pmech - Pload - D*ω + Pel), # gen mode
             0.0                                # load mode
         )
@@ -176,6 +218,62 @@ function SwingDynLoadModel_change_Pmech_only(; vidx=nothing, kwargs...)
     vm
 end
 
+"""
+    SwingDynLoadModel_fail_GFL_generation(; fail_GFL_generation=true, kwargs...)
+
+Node model in which a node failure also disconnects the grid-following generation of the
+node. As in `SwingDynLoadModel`, a node that reaches the frequency bound `ωmax` loses its
+inertia and its grid-forming injection (`Pmech = 0`) and becomes a dynamic load.
+
+`Pload` is the net grid-following consumption of the node, `Pload = -P_GFL`. It is split
+into a generation part and a load part,
+
+    P_GFL = P_GFL_generation + P_GFL_loads,
+    P_GFL_generation = max(P_GFL, 0) + s,    P_GFL_loads = min(P_GFL, 0) - s,    s ≥ 0.
+
+The parameter `s` is the grid-following generation that is balanced by the same amount of
+load at the node. The sum is `P_GFL` for every `s`, so the intact network does not depend
+on `s`. The node failure sets `P_GFL_generation = 0`, i.e. `P_GFL = min(P_GFL, 0) - s`.
+In terms of the stored parameter:
+
+    Pload -> max(Pload, 0) + s
+
+`s` is taken from the node property `:s` of the network (see `nd_model_and_CB!`), default 0.
+
+`fail_GFL_generation=false` leaves `Pload` unchanged in a node failure. The model then
+does the same as `SwingDynLoadModel`; this is used to test the model.
+"""
+function SwingDynLoadModel_fail_GFL_generation(; vidx=nothing, fail_GFL_generation=true, kwargs...)
+    model = SwingDynLoadGFL(name = :swing_dyn_load_fail_GFL_generation; kwargs...)
+    vm = VertexModel(model, [:Pel], [:θ])
+    !isnothing(vidx) && set_graphelement!(vm, vidx)
+
+    # define callback, but only if :ωmax != Inf
+    get_default(vm, :ωmax) == Inf && return vm
+
+    cond = ComponentCondition([:ω], [:ωmax]) do u, p, t
+        abs(u[:ω]) - p[:ωmax]
+    end
+    affect = ComponentAffect([:ω], [:node_swing_stat, :Pmech, :Pload, :s]) do u, p, ctx
+        #= A node fails only once. `ContinousComponentCallback` also calls the affect at a
+        downcrossing of the condition (see `SwingDynLoadModel_change_Pmech_only`). Without
+        this check `s` could be added to `Pload` a second time. =#
+        if p[:node_swing_stat] == 1
+            Pload_before = p[:Pload]
+            u[:ω] = 0.0
+            p[:node_swing_stat] = 0
+            p[:Pmech] = 0
+            if fail_GFL_generation
+                p[:Pload] = max(p[:Pload], 0.0) + p[:s]
+            end
+            println("Vertex $(ctx.vidx) tripped at t=$(ctx.integrator.t): Pload=$(Pload_before) set to Pload=$(p[:Pload])")
+        end
+    end
+    cb = ContinousComponentCallback(cond, affect)
+    set_callback!(vm, cb)
+    vm
+end
+
 #= #NOTE Maybe redundant to have separate load model.
 Instead use `SwingDynLoadModel` with `p[:node_swing_stat] = 0` 
 On the other hand it is conceptually more straightforward
@@ -219,6 +317,25 @@ Choice of ODE solver
   - NOTE With AutoTsit5(Rodas4P()) the CB `TerminateSelectiveSteadyState` does not
     fire. This is probably as `dt` gets too large with higher order stiff solvers (see
     https://docs.sciml.ai/DiffEqDocs/stable/solvers/ode_solve/#Stiff-Problems)
+
+Reusing the `Network` object
+  - `nw = nothing`: by default the NetworkDynamics.jl `Network` is built in every call.
+    Building it is expensive (about 1.4 s for WS with N=100, 0.65 s for RTS-GMLC) and
+    it only depends on `network`, `graph`, `gen_model`, `trip_lines`, `trip_nodes` and
+    `freq_bound`. When many cascades of the same parameter set are simulated (e.g.
+    one per initially failing line), build it once with `nd_model_and_CB!` and pass it
+    as `nw`. In that case the kwargs `graph`, `gen_model`, `trip_lines`, `trip_nodes`
+    and `freq_bound` of `simulate` are NOT used: they have to be passed to
+    `nd_model_and_CB!`. `nw` is left unchanged by `simulate`, also if `simulate` throws.
+
+Sparse Jacobian
+  - `jac_prototype = nothing`: by default the Jacobian is a dense matrix. Pass
+    `jac_prototype = jacobian_prototype(nw)` to compute and factorize it as a sparse
+    matrix. Combine this with a sparse linear solver, e.g.
+    `solver = Rodas4P(linsolve=KLUFactorization())` (`using LinearSolve`).
+    The sparse path solves the same equations, but the linear systems are solved in a
+    different order of operations. The trajectories therefore agree with the dense
+    path only up to the solver tolerance, not bit by bit (see `jacobian_prototype`).
 """
 function simulate(network;
     verbose=true,
@@ -235,15 +352,19 @@ function simulate(network;
     terminate_steady_state=true,
     solver = Rodas4P(),
     solverargs = (;reltol=1e-8, abstol=1e-6),
-    warn=true
+    warn=true,
+    nw=nothing, # prebuilt `Network`, see docstring
+    jac_prototype=nothing # sparsity pattern of the Jacobian, see docstring
     )
 
-    nw = nd_model_and_CB!(network; 
-            graph=graph,
-            gen_model=gen_model,
-            trip_lines=trip_lines,
-            trip_nodes=trip_nodes,
-            freq_bound=freq_bound)
+    if isnothing(nw)
+        nw = nd_model_and_CB!(network; 
+                graph=graph,
+                gen_model=gen_model,
+                trip_lines=trip_lines,
+                trip_nodes=trip_nodes,
+                freq_bound=freq_bound)
+    end
 
     ###
     ### checks
@@ -267,44 +388,62 @@ function simulate(network;
     ###
     ### set initial perturbation CB
     ###
-    if !isempty(initial_fail)
-        # set initial perturbation CB
-        init_perturb = PresetTimeComponentCallback(failtime,
-            ComponentAffect([], [:line_stat]) do u, p, ctx
-                println("Shutdown line $(ctx.eidx) at t=$(ctx.integrator.t)")
-                p[:line_stat] = 0
+    #= The initial perturbation CB below overwrites the overload CB of the initially failing
+    lines. The overwritten CBs are stored here and restored after `solve`, so that a `nw`
+    that is passed in can be reused for the next cascade. =#
+    overwritten_cbs = [NetworkDynamics.has_callback(nw[EIndex(i)]) ? NetworkDynamics.get_metadata(nw[EIndex(i)], :callback) : nothing for i in initial_fail]
+    #= `try`/`finally`: the CBs are restored also if anything between here and the end of
+    `solve` throws, so that a `nw` that is passed in is never left with the initial
+    perturbation CB on a line. =#
+    sol = try
+        if !isempty(initial_fail)
+            # set initial perturbation CB
+            init_perturb = PresetTimeComponentCallback(failtime,
+                ComponentAffect([], [:line_stat]) do u, p, ctx
+                    println("Shutdown line $(ctx.eidx) at t=$(ctx.integrator.t)")
+                    p[:line_stat] = 0
+                end
+            )
+            # set_callback!(nw[EIndex(initial_fail)], init_perturb)
+            for i in initial_fail
+                set_callback!(nw[EIndex(i)], init_perturb)
             end
-        )
-        # set_callback!(nw[EIndex(initial_fail)], init_perturb)
-        for i in initial_fail
-            set_callback!(nw[EIndex(i)], init_perturb)
+        end
+
+        ###
+        ### solve ODE problem
+        ###
+        min_t = isempty(initial_fail) ? nothing : failtime+eps(failtime)
+        cbs = CallbackSet(get_callbacks(nw), TerminateSelectiveSteadyState(nw;min_t))
+
+        ## Allow switching off CBs at time `t_stop_CBs`
+        if !isempty(t_stop_CBs)
+            # `affect!` function 
+            function set_rating_and_ωmax_to_Inf!(integrator)
+                println("Switching off line and node failure CBs by setting `rating = ωmax = Inf` at t=$(integrator.t)")
+                p = NWParameter(integrator) # get indexable parameter object
+                p.v[:, :ωmax] .= Inf
+                p.e[:, :rating] .= Inf
+                auto_dt_reset!(integrator)
+                save_parameters!(integrator)
+                nothing
+            end
+            stop_cb = PresetTimeCallback(t_stop_CBs, integrator->set_rating_and_ωmax_to_Inf!(integrator));
+            cbs = CallbackSet(stop_cb, cbs)
+        end
+
+        #= `ODEFunction(nw)` instead of `nw`: With `ODEProblem(nw, ...)` SciMLBase wraps the RHS
+        (`AutoSpecialize`) and the Rosenbrock solvers then compute the Jacobian with ForwardDiff
+        chunk size 1, i.e. with one RHS evaluation per state. With an explicit `ODEFunction` the
+        default chunk size (12) is used. The trajectories are identical. =#
+        prob = ODEProblem(ODEFunction(nw; jac_prototype=jac_prototype), uflat(s0), tspan, pflat(s0), callback=cbs);
+        solve(prob, solver; solverargs...);
+    finally
+        # restore the CBs of the initially failing lines (see above)
+        for (i, cb) in zip(initial_fail, overwritten_cbs)
+            isnothing(cb) ? NetworkDynamics.delete_metadata!(nw[EIndex(i)], :callback) : set_callback!(nw[EIndex(i)], cb)
         end
     end
-
-    ###
-    ### solve ODE problem
-    ###
-    min_t = isempty(initial_fail) ? nothing : failtime+eps(failtime)
-    cbs = CallbackSet(get_callbacks(nw), TerminateSelectiveSteadyState(nw;min_t))
-
-    ## Allow switching off CBs at time `t_stop_CBs`
-    if !isempty(t_stop_CBs)
-        # `affect!` function 
-        function set_rating_and_ωmax_to_Inf!(integrator)
-            println("Switching off line and node failure CBs by setting `rating = ωmax = Inf` at t=$(integrator.t)")
-            p = NWParameter(integrator) # get indexable parameter object
-            p.v[:, :ωmax] .= Inf
-            p.e[:, :rating] .= Inf
-            auto_dt_reset!(integrator)
-            save_parameters!(integrator)
-            nothing
-        end
-        stop_cb = PresetTimeCallback(t_stop_CBs, integrator->set_rating_and_ωmax_to_Inf!(integrator));
-        cbs = CallbackSet(stop_cb, cbs)
-    end
-
-    prob = ODEProblem(nw, uflat(s0), tspan, pflat(s0), callback=cbs);
-    sol = solve(prob, solver; solverargs...);
 
     if terminate_steady_state
         if sol.t[end] < tspan[2]
@@ -322,7 +461,7 @@ function simulate(exp_name_date, task_id, initial_fail; kwargs...)
     ###
     ### read in parameters, graphs and steady states
     ###
-    df_config = DataFrame(CSV.File(joinpath(RESULTS_DIR, exp_name_date, "config.csv")))
+    df_config = DataFrame(CSV.File(joinpath(exp_dir(exp_name_date), "config.csv")))
 
     # load parameters, network (=MetaGraph object with associated parametes) and  graph (=mathematical graph)
     if exp_name_date[1:2] == "WS" 
@@ -411,7 +550,10 @@ function nd_model_and_CB!(network::MetaGraph;
             M = ustrip(u"s^2", get_prop(network, i, :_M))
             γ = ustrip(u"s", get_prop(network, i, :damping))
             Pmech = ustrip(u"pu", get_prop(network, i, :Pmech))
-            vm = gen_model(M=M, D=γ,τ=τ,ωmax=ωmax,Pmech=Pmech,Pload=Pload)
+            #= Node property `:s` (only set for `SwingDynLoadModel_fail_GFL_generation`): the
+            grid-following generation that is balanced by load at the same node. =#
+            gfl = has_prop(network, i, :s) ? (; s=ustrip(u"pu", get_prop(network, i, :s))) : (;)
+            vm = gen_model(; M=M, D=γ, τ=τ, ωmax=ωmax, Pmech=Pmech, Pload=Pload, gfl...)
         elseif type == :load
             vm = DynLoadModel(τ=τ,Pload=Pload) 
         else
@@ -440,6 +582,51 @@ function nd_model_and_CB!(network::MetaGraph;
 
     # generate `Network` object
     return nw = Network(graph, vm_array, em_array)
+end
+
+"""
+    jacobian_prototype(nw::Network)
+
+Sparsity pattern of the Jacobian of the network ODE, to be passed to `simulate` as
+`jac_prototype`. Returns a sparse matrix with a (structural) non-zero wherever the
+derivative of state `a` can depend on state `b`:
+
+  1. the states of a vertex depend on all states of the same vertex (`θ`, and `ω` for
+     swing nodes),
+  2. the states of a vertex depend on the voltage angle `θ` of every vertex it shares a
+     line with. The lines are static: the flow on a line is a function of the two
+     adjacent angles only.
+
+This holds for every state of the cascade (failed lines, failed nodes, all node models
+in this file), so the pattern contains the true Jacobian at all times. Entries of the
+pattern that are zero in the true Jacobian (e.g. for a tripped line) do no harm.
+
+With the pattern the solver can use a sparse LU factorization. The Jacobian then needs one
+RHS evaluation per colour of the pattern instead of one per chunk of states (fewer for the
+WS networks with N=100, the same number for RTS-GMLC).
+
+NOTE The pattern has to contain the true Jacobian: nothing checks this at runtime, and a
+missing entry makes the solver slow or wrong without an error. After changing a node or
+line model, compare the pattern with the Jacobian computed by automatic differentiation.
+"""
+function jacobian_prototype(nw)
+    # flat indices of all states of vertex `i` and of its voltage angle
+    states(i) = Int[SII.variable_index(nw, VIndex(i, s)) for s in NetworkDynamics.sym(nw[VIndex(i)])]
+    θ(i) = SII.variable_index(nw, VIndex(i, :θ))
+
+    rows = Int[]; cols = Int[]
+    for i in 1:nv(nw) # 1. own states
+        for a in states(i), b in states(i)
+            push!(rows, a); push!(cols, b)
+        end
+    end
+    for e in nw.im.edgevec # 2. angles of the adjacent vertices (both directions)
+        for (i, j) in ((e.src, e.dst), (e.dst, e.src)), a in states(i)
+            push!(rows, a); push!(cols, θ(j))
+        end
+    end
+    n = NetworkDynamics.dim(nw)
+    return sparse(rows, cols, ones(length(rows)), n, n)
 end
 
 function set_inertia!(network::MetaGraph)

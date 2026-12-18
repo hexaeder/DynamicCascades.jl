@@ -53,10 +53,21 @@ set_prop!(network, 1:nv(network), :Pmech, power_injections_dict[:Pmech])
 set_prop!(network, 1:nv(network), :Pload, power_injections_dict[:Pload])
 
 
+#= The `Network` object is the same for all initially failing lines of a task. Building it
+once here instead of in every `simulate` call saves most of the runtime. NOTE `gen_model`,
+`trip_lines`, `trip_nodes` and `freq_bound` have to be passed here; `simulate` does not use
+them when it gets `nw` (see docstring of `simulate`). =#
+nw_task = nd_model_and_CB!(network;
+                gen_model=gen_model,
+                trip_lines=trip_lines,
+                trip_nodes=trip_nodes,
+                freq_bound=freq_bound)
+
 number_failures_lines = Float64[]
 number_failures_nodes = Float64[]
 for i in 1:ne(network)
     sol = simulate(network;
+                    nw=nw_task,
                     gen_model=gen_model,
                     x_static=x_static,
                     initial_fail = Int[i],

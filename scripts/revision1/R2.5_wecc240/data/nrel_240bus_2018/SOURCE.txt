@@ -1,0 +1,7 @@
+NREL reduced WECC 240-bus case (2018 summer peak), PSS/E v34 raw and dyr, as distributed by the
+IEEE-NASPI Oscillation Source Location contest (readme.txt: the download adds 10 IEEEST stabilizers
+to the NREL case of Yuan et al. 2020). Downloaded 2026-11-21 from the OSL contest page
+(http://web.eecs.utk.edu/~kaisun/Oscillation/Contest.html, archive wecc-osl.zip).
+Used only for the generator reactive limits QT/QB (generator_Q_limits.csv, extracted from the raw
+file's generator data); GridKit's case (../WECC240.case.json) is derived from the same case: its
+machine p0/q0 equal PG/QG of this file for the in-service units.
